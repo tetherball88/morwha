@@ -3,6 +3,7 @@
 #include "SpecAssemblyInternal.h"
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/AgeProfileResolver.h"
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 #include "morwha/engine/ChimeraEngineSupport.h"
 #include "morwha/engine/EngineLogging.h"
@@ -145,6 +146,7 @@ namespace MORWHA::Engine {
             State::DynamicNpcSpec& spec,
             Core::HybridCoatGroup group,
             Foundation::Sex targetSex,
+            bool isChildTarget,
             Foundation::Seed64 seed,
             const SynthesisSettings& settings,
             const State::ChimeraLineageFeatureConfig& featCfg,
@@ -154,8 +156,12 @@ namespace MORWHA::Engine {
             if (!settings.enableGeneratedHybridSkins || !featCfg.enableHybridSkin) {
                 return false;
             }
-            if (!HybridSkinService::GetSingleton().IsCoatGroupReadyForSettings(
-                    group, targetSex, settings.enableGeneratedHybridSkins)) {
+            const bool groupReady = isChildTarget
+                ? HybridSkinService::GetSingleton().IsChildCoatGroupReadyForSettings(
+                      group, targetSex, settings.enableGeneratedHybridSkins)
+                : HybridSkinService::GetSingleton().IsCoatGroupReadyForSettings(
+                      group, targetSex, settings.enableGeneratedHybridSkins);
+            if (!groupReady) {
                 return false;
             }
 
@@ -211,6 +217,12 @@ namespace MORWHA::Engine {
                 return std::nullopt;
             }
 
+            const bool isJuvenile =
+                (Core::ResolveAgeBracket(
+                     requestedAgeBracket, Foundation::DonorMode::TwoDonorOffspring, seed) ==
+                 Foundation::AgeBracket::Child) ||
+                IsEffectiveChildRace(targetRace);
+
             auto specOpt = BuildOneDonorRelativeSpec(
                 std::move(slotKey),
                 std::move(displayName),
@@ -219,7 +231,7 @@ namespace MORWHA::Engine {
                 targetSex,
                 seed,
                 settings,
-                Foundation::AgeBracket::YoungAdult);
+                isJuvenile ? Foundation::AgeBracket::Child : Foundation::AgeBracket::YoungAdult);
             if (!specOpt) {
                 return std::nullopt;
             }
@@ -245,7 +257,8 @@ namespace MORWHA::Engine {
                 targetSex,
                 raceSexHeight,
                 settings.allowSupernaturalEyes,
-                seed);
+                seed,
+                isJuvenile);
 
             spec.skinColor = traits.skinColor;
             spec.hairColor = traits.hairColor;
@@ -326,6 +339,7 @@ namespace MORWHA::Engine {
                         spec,
                         Core::HybridCoatGroup::KhajiitArgonianLizard,
                         targetSex,
+                        IsEffectiveChildRace(targetRace),
                         seed,
                         settings,
                         argCfg,
@@ -337,6 +351,7 @@ namespace MORWHA::Engine {
                         spec,
                         Core::HybridCoatGroup::ArgonianKhajiitFur,
                         targetSex,
+                        IsEffectiveChildRace(targetRace),
                         seed,
                         settings,
                         settings.khajiitTier2,
@@ -356,9 +371,14 @@ namespace MORWHA::Engine {
                 spec.beastTeethKind =
                     enableSharpTeethForRace ? State::BeastTeethKind::Sharp : State::BeastTeethKind::None;
 
+                const bool canAttachTail =
+                    !IsEffectiveChildRace(targetRace) ||
+                    ChildRaceCatalog::GetSingleton().HasTailBone01(targetRace, targetSex);
+
                 if (plan.lineage == Core::ChimeraLineageKind::HumanoidKhajiit) {
-                    spec.beastTailKind =
-                        featCfg.enableTails ? State::BeastTailKind::Khajiit : State::BeastTailKind::None;
+                    spec.beastTailKind = (featCfg.enableTails && canAttachTail)
+                        ? State::BeastTailKind::Khajiit
+                        : State::BeastTailKind::None;
                     if (spec.beastTailKind != State::BeastTailKind::None && featCfg.matchTailColor) {
                         spec.tailColor = traits.tailColor;
                     }
@@ -370,8 +390,9 @@ namespace MORWHA::Engine {
                         }
                     }
                 } else if (plan.lineage == Core::ChimeraLineageKind::HumanoidArgonian) {
-                    spec.beastTailKind =
-                        featCfg.enableTails ? State::BeastTailKind::Argonian : State::BeastTailKind::None;
+                    spec.beastTailKind = (featCfg.enableTails && canAttachTail)
+                        ? State::BeastTailKind::Argonian
+                        : State::BeastTailKind::None;
                     if (spec.beastTailKind != State::BeastTailKind::None && featCfg.matchTailColor) {
                         spec.tailColor = traits.tailColor;
                     }
@@ -412,6 +433,7 @@ namespace MORWHA::Engine {
                     spec,
                     coatGroup,
                     targetSex,
+                    IsEffectiveChildRace(targetRace),
                     seed,
                     settings,
                     featCfg,
@@ -476,7 +498,13 @@ namespace MORWHA::Engine {
             return std::nullopt;
         }
 
-        const auto avail = QueryActiveChimeraTierAvailability(settings, targetSex);
+        const bool isJuvenile =
+            (Core::ResolveAgeBracket(
+                 requestedAgeBracket, Foundation::DonorMode::TwoDonorOffspring, seed) ==
+             Foundation::AgeBracket::Child) ||
+            IsEffectiveChildRace(targetRace);
+
+        const auto avail = QueryActiveChimeraTierAvailability(settings, targetSex, isJuvenile);
         const auto chimeraPlan = Core::ResolveChimeraPlan(
             donorA.phenotype.raceGroup,
             donorB.phenotype.raceGroup,
@@ -565,7 +593,7 @@ namespace MORWHA::Engine {
             targetSex,
             seed,
             settings,
-            Foundation::AgeBracket::YoungAdult);
+            isJuvenile ? Foundation::AgeBracket::Child : Foundation::AgeBracket::YoungAdult);
         if (!specOpt) {
             return std::nullopt;
         }

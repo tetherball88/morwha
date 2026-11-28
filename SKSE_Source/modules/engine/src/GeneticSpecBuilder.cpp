@@ -5,6 +5,7 @@
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/AgeProfileResolver.h"
 #include "morwha/engine/BeastTintSynthesizer.h"
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraSpecBuilder.h"
 #include "morwha/engine/DpfClient.h"
 #include "morwha/engine/EngineLogging.h"
@@ -281,6 +282,14 @@ namespace MORWHA::Engine {
             bool preferOtherParentBrows) {
             const bool smpLoaded = DpfClient::GetSingleton().IsSmpLoaded();
 
+            const auto effectiveAge =
+                Core::ResolveAgeBracket(requestedAgeBracket, donorMode, seed);
+            const bool isChildSpec =
+                (effectiveAge == Foundation::AgeBracket::Child) || IsEffectiveChildRace(targetRace);
+            const bool staticChildHead =
+                IsEffectiveChildRace(targetRace) &&
+                !ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(targetRace, targetSex);
+
             State::DynamicNpcSpec spec{};
             spec.slotKey = std::move(slotKey);
             spec.displayName = std::move(displayName);
@@ -290,41 +299,53 @@ namespace MORWHA::Engine {
             spec.raceRef = MakePluginFormRef(targetRace);
             spec.sex = targetSex;
             spec.templateNpcRef = MakePluginFormRef(presetNpc);
-            spec.faceMorphs = faceMorphs;
-            if (presetNpc && presetNpc->faceData) {
-                for (const std::size_t slot : { std::size_t{ 0 }, std::size_t{ 2 }, std::size_t{ 3 } }) {
-                    if (spec.faceMorphs.parts[slot] == Foundation::kUnusedFacePartPreset &&
-                        presetNpc->faceData->parts[slot] >= 0) {
-                        spec.faceMorphs.parts[slot] = presetNpc->faceData->parts[slot];
+            if (staticChildHead) {
+                spec.faceMorphs = Foundation::FaceMorphVector{};
+                for (auto& p : spec.faceMorphs.parts) {
+                    p = Foundation::kUnusedFacePartPreset;
+                }
+            } else {
+                spec.faceMorphs = faceMorphs;
+                if (presetNpc && presetNpc->faceData) {
+                    for (const std::size_t slot : { std::size_t{ 0 }, std::size_t{ 2 }, std::size_t{ 3 } }) {
+                        if (spec.faceMorphs.parts[slot] == Foundation::kUnusedFacePartPreset &&
+                            presetNpc->faceData->parts[slot] >= 0) {
+                            spec.faceMorphs.parts[slot] = presetNpc->faceData->parts[slot];
+                        }
                     }
                 }
-            }
-            SanitizeFaceMorphPartsForRace(
-                spec.faceMorphs,
-                targetRace,
-                targetSex,
-                faceRelated,
-                optionalSecondRaceForNoseEyes);
-            {
-                const auto allowedEyesForTarget = CollectAllowedMorphPresets(
-                    targetRace, targetSex, faceRelated, 2u, optionalSecondRaceForNoseEyes, false);
-                const auto allowedMouthForTarget = CollectAllowedMorphPresets(
-                    targetRace, targetSex, faceRelated, 3u, nullptr, false);
-                TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
+                SanitizeFaceMorphPartsForRace(
+                    spec.faceMorphs,
                     targetRace,
                     targetSex,
-                    chosenTopology,
-                    spec.faceMorphs,
-                    allowedEyesForTarget,
-                    allowedMouthForTarget);
+                    faceRelated,
+                    optionalSecondRaceForNoseEyes);
+                {
+                    const auto allowedEyesForTarget = CollectAllowedMorphPresets(
+                        targetRace, targetSex, faceRelated, 2u, optionalSecondRaceForNoseEyes, false);
+                    const auto allowedMouthForTarget = CollectAllowedMorphPresets(
+                        targetRace, targetSex, faceRelated, 3u, nullptr, false);
+                    TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
+                        targetRace,
+                        targetSex,
+                        chosenTopology,
+                        spec.faceMorphs,
+                        allowedEyesForTarget,
+                        allowedMouthForTarget,
+                        isChildSpec);
+                }
             }
 
             const auto sexIdx = static_cast<std::size_t>(targetSex);
             if (targetRace->defaultVoiceTypes[sexIdx]) {
                 spec.voiceTypeRef = MakePluginFormRef(targetRace->defaultVoiceTypes[sexIdx]);
             }
-            spec.npcClassRef = State::PluginFormRef{ "Skyrim.esm", kCitizenClassFormId };
-            spec.defaultOutfitRef = State::PluginFormRef{ "Skyrim.esm", kFarmClothesOutfitFormId };
+            if (isChildSpec) {
+                ApplyVanillaChildDefaultsToSpec(spec);
+            } else {
+                spec.npcClassRef = State::PluginFormRef{ "Skyrim.esm", kCitizenClassFormId };
+                spec.defaultOutfitRef = State::PluginFormRef{ "Skyrim.esm", kFarmClothesOutfitFormId };
+            }
 
             if (faceRelated->defaultFaceDetailsTextureSet) {
                 spec.faceTextureSetRef = MakePluginFormRef(faceRelated->defaultFaceDetailsTextureSet);
@@ -433,7 +454,8 @@ namespace MORWHA::Engine {
                     true));
             }
 
-            if (targetSex == Foundation::Sex::Male &&
+            if (!isChildSpec &&
+                targetSex == Foundation::Sex::Male &&
                 std::bernoulli_distribution(0.50)(rng)) {
                 RE::BGSHeadPart* beard = pickFromVec(
                     pool ? pool->facialHairs : kEmptyPartPool,
@@ -453,7 +475,7 @@ namespace MORWHA::Engine {
             const float scarProb = (donorMode == Foundation::DonorMode::TwoDonorOffspring)
                                        ? std::clamp(settings.offspringScarChance, 0.0f, 1.0f)
                                        : std::clamp(settings.defaultScarChance, 0.0f, 1.0f);
-            if (settings.allowScars && scarProb > 0.0f &&
+            if (!isChildSpec && settings.allowScars && scarProb > 0.0f &&
                 std::bernoulli_distribution(static_cast<double>(scarProb))(rng) &&
                 pool && !pool->scars.empty()) {
                 appendChosenPart(pickFromVec(pool->scars, RE::BGSHeadPart::HeadPartType::kScar, false));
@@ -461,7 +483,6 @@ namespace MORWHA::Engine {
 
             spec.skinColor = skinColor;
             if (ResolveRaceGroup(targetRace) == Core::RaceGroup::Humanoid) {
-                const auto effectiveAge = Core::ResolveAgeBracket(requestedAgeBracket, donorMode, seed);
                 hairColor = Core::SanitizeYouthfulHumanHairTint(hairColor, effectiveAge, seed);
             }
             spec.hairColor = hairColor;
@@ -480,7 +501,7 @@ namespace MORWHA::Engine {
                     optionalPrimaryDonor,
                     optionalSecondaryDonor,
                     seed)) {
-                if (targetSex == Foundation::Sex::Female) {
+                if (!isChildSpec && targetSex == Foundation::Sex::Female) {
                     auto addSoftTint = [&](State::TintSemanticType semType,
                                            Foundation::RgbColor fallbackColor,
                                            std::uint16_t minAlpha,
@@ -551,48 +572,78 @@ namespace MORWHA::Engine {
 
             std::vector<RE::BGSHeadPart*> selectedEyePool;
             const std::vector<RE::BGSHeadPart*>* eyePoolPtr = pool ? &pool->eyes : &kEmptyPartPool;
-            if (pool && !pool->eyes.empty() &&
-                optionalOtherParentRaceForEyes != nullptr &&
-                optionalOtherParentRaceForEyes != targetRace) {
-                const auto* otherPool = HeadPartPoolIndexer::GetSingleton().GetPool(
-                    optionalOtherParentRaceForEyes, targetSex, chosenTopology);
-                if (otherPool && !otherPool->eyes.empty()) {
-                    const RE::BGSHeadPart* refEye = pool->eyes.front();
-                    if (preferOtherParentEyes) {
-                        auto& cache = TriProjectorCache::GetSingleton();
-                        bool otherRaceHasAuthoritativeDarkEyes = false;
-                        for (RE::BGSHeadPart* cand : otherPool->eyes) {
-                            if (!cand || !HeadPartPoolIndexer::HaveCompatibleEyeGeometry(cand, refEye)) {
-                                continue;
-                            }
-                            selectedEyePool.push_back(cand);
-                            if (HeadPartPoolIndexer::IsAuthoritativeBaseOrHphPart(cand)) {
-                                const auto sig = cache.GetOrDecodeEyeHeadPartIris(cand);
-                                if (Core::IsEyeSampleSeeingMortal(sig, allowSupernaturalEyes) &&
-                                    Core::HasEyeSampleDarkSclera(sig)) {
-                                    otherRaceHasAuthoritativeDarkEyes = true;
-                                }
+            if (pool && !pool->eyes.empty()) {
+                const RE::BGSHeadPart* refEye = pool->eyes.front();
+                const bool isChildTarget = targetRace && IsEffectiveChildRace(targetRace);
+                auto isCompatibleCrossPoolEye = [&](const RE::BGSHeadPart* cand) noexcept {
+                    if (!cand) {
+                        return false;
+                    }
+                    return isChildTarget
+                               ? HeadPartPoolIndexer::HaveCompatibleEyeUvLayout(cand, refEye)
+                               : HeadPartPoolIndexer::HaveCompatibleEyeGeometry(cand, refEye);
+                };
+                const auto* otherPool =
+                    (optionalOtherParentRaceForEyes != nullptr &&
+                     optionalOtherParentRaceForEyes != targetRace)
+                        ? HeadPartPoolIndexer::GetSingleton().GetPool(
+                              optionalOtherParentRaceForEyes, targetSex, chosenTopology)
+                        : nullptr;
+
+                if (preferOtherParentEyes && otherPool && !otherPool->eyes.empty()) {
+                    auto& cache = TriProjectorCache::GetSingleton();
+                    bool otherRaceHasAuthoritativeDarkEyes = false;
+                    for (RE::BGSHeadPart* cand : otherPool->eyes) {
+                        if (!isCompatibleCrossPoolEye(cand)) {
+                            continue;
+                        }
+                        selectedEyePool.push_back(cand);
+                        if (HeadPartPoolIndexer::IsAuthoritativeBaseOrHphPart(cand)) {
+                            const auto sig = cache.GetOrDecodeEyeHeadPartIris(cand);
+                            if (Core::IsEyeSampleSeeingMortal(sig, allowSupernaturalEyes) &&
+                                Core::HasEyeSampleDarkSclera(sig)) {
+                                otherRaceHasAuthoritativeDarkEyes = true;
                             }
                         }
-                        if (!selectedEyePool.empty()) {
-                            eyePoolPtr = &selectedEyePool;
-                            activeNativePoolCount = selectedEyePool.size();
-                            effectiveAllowDarkSclera =
-                                allowDarkScleraEyes || otherRaceHasAuthoritativeDarkEyes;
-                        }
-                    } else if (preferSlitPupil) {
-                        selectedEyePool = pool->eyes;
+                    }
+                    if (!selectedEyePool.empty()) {
+                        eyePoolPtr = &selectedEyePool;
+                        activeNativePoolCount = selectedEyePool.size();
+                        effectiveAllowDarkSclera =
+                            allowDarkScleraEyes || otherRaceHasAuthoritativeDarkEyes;
+                    }
+                } else if (preferSlitPupil) {
+                    selectedEyePool = pool->eyes;
+                    if (otherPool) {
                         for (RE::BGSHeadPart* cand : otherPool->eyes) {
-                            if (!cand ||
-                                !HeadPartPoolIndexer::HaveCompatibleEyeGeometry(cand, refEye) ||
+                            if (!isCompatibleCrossPoolEye(cand) ||
                                 std::find(selectedEyePool.begin(), selectedEyePool.end(), cand) !=
                                     selectedEyePool.end()) {
                                 continue;
                             }
                             selectedEyePool.push_back(cand);
                         }
-                        eyePoolPtr = &selectedEyePool;
                     }
+                    if (isChildTarget && targetRace->morphRace &&
+                        !IsEffectiveChildRace(targetRace->morphRace) &&
+                        targetRace->morphRace != optionalOtherParentRaceForEyes) {
+                        if (const auto* adultBasePool = HeadPartPoolIndexer::GetSingleton().GetPool(
+                                targetRace->morphRace, targetSex, chosenTopology)) {
+                            auto& cache = TriProjectorCache::GetSingleton();
+                            for (RE::BGSHeadPart* cand : adultBasePool->eyes) {
+                                if (!isCompatibleCrossPoolEye(cand) ||
+                                    std::find(selectedEyePool.begin(), selectedEyePool.end(), cand) !=
+                                        selectedEyePool.end()) {
+                                    continue;
+                                }
+                                const auto sig = cache.GetOrDecodeEyeHeadPartIris(cand);
+                                if (Core::HasEyeSampleAltPupil(sig)) {
+                                    selectedEyePool.push_back(cand);
+                                }
+                            }
+                        }
+                    }
+                    eyePoolPtr = &selectedEyePool;
                 }
             }
             const bool smpLoaded = DpfClient::GetSingleton().IsSmpLoaded();
@@ -652,12 +703,17 @@ namespace MORWHA::Engine {
         }
         zeroNoise[18] = 0.0f;
 
+        const bool isJuvenile =
+            (Core::ResolveAgeBracket(
+                 requestedAgeBracket, Foundation::DonorMode::ZeroDonorProcedural, seed) ==
+             Foundation::AgeBracket::Child) ||
+            IsEffectiveChildRace(race);
         const auto synthesizedMorphs =
-            Core::SynthesizeZeroDonorMorphs(sex, anchorCtx.anchorMorphs, zeroNoise);
+            Core::SynthesizeZeroDonorMorphs(sex, anchorCtx.anchorMorphs, zeroNoise, isJuvenile);
         const auto skinColor = Detail::SampleRacialSkinColor(faceRelated, rng);
         const auto hairColor = Detail::SampleRacialHairColor(faceRelated, rng);
 
-        std::uniform_real_distribution<float> weightDist(25.0f, 75.0f);
+        std::uniform_real_distribution<float> weightDist(25.0f, isJuvenile ? 65.0f : 75.0f);
         std::uniform_real_distribution<float> heightDist(0.98f, 1.02f);
         const float weight = std::round(weightDist(rng));
         const float height = std::round(heightDist(rng) * 1000.0f) / 1000.0f;
@@ -723,6 +779,15 @@ namespace MORWHA::Engine {
         const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
         const auto targetGroup = ResolveRaceGroup(targetRace);
 
+        const bool isJuvenile =
+            (Core::ResolveAgeBracket(
+                 requestedAgeBracket, Foundation::DonorMode::OneDonorRelative, seed) ==
+             Foundation::AgeBracket::Child) ||
+            IsEffectiveChildRace(targetRace);
+        const bool canRun3dProjector =
+            !IsEffectiveChildRace(targetRace) ||
+            ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(targetRace, targetSex);
+
         auto recombined = Core::RecombineOneDonor(
             donorA.phenotype,
             targetSex,
@@ -731,11 +796,13 @@ namespace MORWHA::Engine {
             fallbackSkin,
             fallbackHair,
             seed,
-            Detail::ResolveRaceSexHeight(targetRace, targetSex));
+            Detail::ResolveRaceSexHeight(targetRace, targetSex),
+            isJuvenile);
 
         std::optional<Core::EyeTarget> targetIris;
         bool inheritedDarkSclera = false;
-        if (recombined.crossCompatibleDonors && donorA.geometryBundle.has3dGeometry) {
+        if (recombined.crossCompatibleDonors && donorA.geometryBundle.has3dGeometry &&
+            canRun3dProjector) {
             const auto morphNoise = Detail::SampleContinuousMorphNoise(rng);
             const auto synth3d = TriProjectorCache::GetSingleton().SynthesizeTargetMorphsFromDonors3d(
                 targetRace,
@@ -747,7 +814,9 @@ namespace MORWHA::Engine {
                 anchorCtx.anchorMorphs,
                 morphNoise,
                 seed,
-                /*isOneDonorRelative=*/true);
+                /*isOneDonorRelative=*/true,
+                /*allowCrossRaceMorphs=*/false,
+                isJuvenile);
             if (synth3d.succeeded) {
                 recombined.faceMorphs = synth3d.faceMorphs;
             }
@@ -855,6 +924,15 @@ namespace MORWHA::Engine {
         const RE::TESRace* secondRaceForNoseEyes = nullptr;
         const RE::TESRace* otherParentRaceForEyes = nullptr;
 
+        const bool isJuvenile =
+            (Core::ResolveAgeBracket(
+                 requestedAgeBracket, Foundation::DonorMode::TwoDonorOffspring, seed) ==
+             Foundation::AgeBracket::Child) ||
+            IsEffectiveChildRace(targetRace);
+        const bool canRun3dProjector =
+            !IsEffectiveChildRace(targetRace) ||
+            ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(targetRace, targetSex);
+
         if (!Core::CanBlendDonorGroups(activeDonor.phenotype.raceGroup, targetGroup)) {
             const auto fallbackSkin = Detail::SampleRacialSkinColor(faceRelated, rng);
             const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
@@ -866,7 +944,8 @@ namespace MORWHA::Engine {
                 fallbackSkin,
                 fallbackHair,
                 seed,
-                Detail::ResolveRaceSexHeight(targetRace, targetSex));
+                Detail::ResolveRaceSexHeight(targetRace, targetSex),
+                isJuvenile);
             recombined.chosenRaceParent = forcedRaceParent;
             recombined.crossCompatibleDonors = false;
         } else {
@@ -878,7 +957,8 @@ namespace MORWHA::Engine {
                 anchorCtx.anchorMorphs,
                 seed,
                 Detail::ResolveRaceSexHeight(targetRace, targetSex),
-                allowCrossRaceMorphs);
+                allowCrossRaceMorphs,
+                isJuvenile);
 
             const bool blendBothDonors =
                 recombined.crossCompatibleDonors &&
@@ -889,27 +969,32 @@ namespace MORWHA::Engine {
                     (recombined.chosenRaceParent == Core::InheritedParentSlot::ParentA)
                         ? donorB
                         : donorA;
+                RE::TESRace* activeBio = activeDonor.geometryBundle.unwrappedDonorRace
+                                             ? activeDonor.geometryBundle.unwrappedDonorRace
+                                             : UnwrapToPlayableSynthesisRace(activeDonor.race, targetSex);
                 RE::TESRace* otherBio = otherDonor.geometryBundle.unwrappedDonorRace
                                             ? otherDonor.geometryBundle.unwrappedDonorRace
                                             : UnwrapToPlayableSynthesisRace(otherDonor.race, targetSex);
-                if (otherBio != nullptr && otherBio != targetRace) {
+                if (otherBio != nullptr && otherBio != targetRace &&
+                    (!isJuvenile || otherBio != activeBio)) {
                     otherParentRaceForEyes = otherBio;
                     preferOtherParentEyes =
                         (recombined.eyeDonorPreference != recombined.chosenRaceParent);
                     const float browDomA =
                         recombined.clusterDominanceA[static_cast<std::size_t>(Foundation::FaceCluster::Brows)];
                     preferOtherParentBrows =
-                        (recombined.chosenRaceParent == Core::InheritedParentSlot::ParentA)
-                            ? (browDomA < 0.45f)
-                            : (browDomA > 0.55f);
-                    if (allowCrossRaceMorphs) {
+                        !isJuvenile &&
+                        ((recombined.chosenRaceParent == Core::InheritedParentSlot::ParentA)
+                             ? (browDomA < 0.45f)
+                             : (browDomA > 0.55f));
+                    if (allowCrossRaceMorphs && !isJuvenile) {
                         secondRaceForNoseEyes = otherBio;
                     }
                 }
             }
 
             const auto morphNoise = Detail::SampleContinuousMorphNoise(rng);
-            if (blendBothDonors &&
+            if (canRun3dProjector && blendBothDonors &&
                 (donorA.geometryBundle.has3dGeometry || donorB.geometryBundle.has3dGeometry)) {
                 const auto synth3d = TriProjectorCache::GetSingleton().SynthesizeTargetMorphsFromDonors3d(
                     targetRace,
@@ -922,11 +1007,12 @@ namespace MORWHA::Engine {
                     morphNoise,
                     seed,
                     /*isOneDonorRelative=*/false,
-                    allowCrossRaceMorphs);
+                    allowCrossRaceMorphs,
+                    isJuvenile);
                 if (synth3d.succeeded) {
                     recombined.faceMorphs = synth3d.faceMorphs;
                 }
-            } else if (activeDonor.geometryBundle.has3dGeometry) {
+            } else if (canRun3dProjector && activeDonor.geometryBundle.has3dGeometry) {
                 const auto synth3d = TriProjectorCache::GetSingleton().SynthesizeTargetMorphsFromDonors3d(
                     targetRace,
                     targetSex,
@@ -937,7 +1023,9 @@ namespace MORWHA::Engine {
                     anchorCtx.anchorMorphs,
                     morphNoise,
                     seed,
-                    /*isOneDonorRelative=*/true);
+                    /*isOneDonorRelative=*/true,
+                    /*allowCrossRaceMorphs=*/false,
+                    isJuvenile);
                 if (synth3d.succeeded) {
                     recombined.faceMorphs = synth3d.faceMorphs;
                 }
@@ -1021,7 +1109,7 @@ namespace MORWHA::Engine {
             if (bioA != nullptr && bioB != nullptr && bioA != bioB) {
                 secBio = (bioA == targetRace) ? bioB : ((bioB == targetRace) ? bioA : nullptr);
             }
-            if (!secBio && otherParentDonor.race) {
+            if (!secBio && bioA != bioB && otherParentDonor.race) {
                 RE::TESRace* altBio = otherParentDonor.geometryBundle.unwrappedDonorRace
                                           ? otherParentDonor.geometryBundle.unwrappedDonorRace
                                           : UnwrapToPlayableSynthesisRace(otherParentDonor.race, targetSex);

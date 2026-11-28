@@ -184,7 +184,9 @@ namespace MORWHA::Engine {
         if (dataHandler) {
             const std::uint32_t primaryLocalId = ExtractSkyrimBaseLocalId(targetRace);
             const std::uint32_t morphLocalId =
-                targetRace ? ExtractSkyrimBaseLocalId(targetRace->morphRace) : 0u;
+                (targetRace && effectiveBracket != Foundation::AgeBracket::Child)
+                    ? ExtractSkyrimBaseLocalId(targetRace->morphRace)
+                    : 0u;
             const auto candidateIds = Core::SelectSkyrimVoicePoolCandidates(
                 primaryLocalId, morphLocalId, targetSex, effectiveBracket);
             for (const std::uint32_t localId : candidateIds) {
@@ -192,8 +194,9 @@ namespace MORWHA::Engine {
             }
         }
 
-        // Include custom-plugin race default voice when sex-compatible (e.g. bespoke custom races).
-        if (targetRace) {
+        // Include custom-plugin race default voice when sex-compatible (e.g. bespoke custom races or custom child voices).
+        if (targetRace &&
+            (effectiveBracket != Foundation::AgeBracket::Child || IsEffectiveChildRace(targetRace))) {
             const auto sexIdx = static_cast<std::size_t>(targetSex);
             if (sexIdx < RE::SEXES::kTotal) {
                 auto* raceDefVoice = targetRace->defaultVoiceTypes[sexIdx];

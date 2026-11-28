@@ -1,10 +1,12 @@
 #include "morwha/engine/Mortal3dSyncService.h"
 
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 #include "morwha/engine/ChimeraMeshTinter.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/HybridSkinService.h"
 #include "morwha/engine/SkeeOverlayClient.h"
+#include "morwha/engine/TesNpcHydrator.h"
 
 #include <RE/B/BSDynamicTriShape.h>
 #include <RE/B/BSFaceGenAnimationData.h>
@@ -299,6 +301,26 @@ namespace MORWHA::Engine {
 
                 if (root3D != nullptr && faceNode != nullptr && !actorPtr->IsOnMount()) {
                     applyingSync_.store(true, std::memory_order_release);
+                    if (npc->race && IsEffectiveChildRace(npc->race)) {
+                        if (!npc->race->data.flags.all(RE::RACE_DATA::Flag::kChild)) {
+                            npc->race->data.flags.set(RE::RACE_DATA::Flag::kChild);
+                        }
+                        if (npc->skin &&
+                            npc->skin->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
+                            npc->skin = nullptr;
+                            actorPtr->DoReset3D(true);
+                            applyingSync_.store(false, std::memory_order_release);
+                            requeue.push_back(item);
+                            continue;
+                        }
+                        if (root3D->GetObjectByName("TailBone01") != nullptr) {
+                            const auto liveSex = npc->IsFemale()
+                                ? Foundation::Sex::Female
+                                : Foundation::Sex::Male;
+                            ChildRaceCatalog::GetSingleton().NoteLiveTailBoneObserved(npc->race, liveSex);
+                            ChimeraAccessoryCatalog::GetSingleton().RegisterLiveTailCapableChildRace(npc->race);
+                        }
+                    }
                     if (ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(actorPtr.get())) {
                         actorPtr->DoReset3D(true);
                         applyingSync_.store(false, std::memory_order_release);
@@ -341,7 +363,31 @@ namespace MORWHA::Engine {
                                 SkeeOverlayClient::GetSingleton().ClearHeadNodeTextureOverrides(
                                     actorPtr.get(), hp->formEditorID.c_str());
                             }
-                            if (!accessoryCatalog.IsRuntimePromotedHornPart(hp)) {
+                            const bool isPromotedHorn = accessoryCatalog.IsRuntimePromotedHornPart(hp);
+                            const bool isAnyHorn =
+                                isPromotedHorn || accessoryCatalog.IsCatalogedHornHeadPart(hp);
+                            if (npc->race && IsEffectiveChildRace(npc->race) && isAnyHorn) {
+                                auto scaleHornNode = [&](const RE::BSFixedString& nodeName) {
+                                    constexpr float kJuvenileHornScale = 0.68f;
+                                    if (nodeName.empty()) {
+                                        return;
+                                    }
+                                    if (auto* hornObj = faceNode->GetObjectByName(nodeName)) {
+                                        if (std::fabs(hornObj->local.scale - kJuvenileHornScale) > 1.0e-3f) {
+                                            hornObj->local.scale = kJuvenileHornScale;
+                                            RE::NiUpdateData updateCtx{};
+                                            hornObj->Update(updateCtx);
+                                        }
+                                    }
+                                };
+                                scaleHornNode(hp->formEditorID);
+                                for (const auto* extra : hp->extraParts) {
+                                    if (extra) {
+                                        scaleHornNode(extra->formEditorID);
+                                    }
+                                }
+                            }
+                            if (!isPromotedHorn) {
                                 continue;
                             }
                             const bool attached = !hp->formEditorID.empty() &&

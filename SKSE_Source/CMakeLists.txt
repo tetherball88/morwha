@@ -120,6 +120,7 @@ target_precompile_headers(morwha_pch_engine PRIVATE
 add_library(morwha_engine OBJECT
     modules/engine/src/AgeProfileResolver.cpp
     modules/engine/src/BeastTintSynthesizer.cpp
+    modules/engine/src/ChildRaceCatalog.cpp
     modules/engine/src/ChimeraAccessoryCatalog.cpp
     modules/engine/src/ChimeraEngineSupport.cpp
     modules/engine/src/ChimeraMeshTinter.cpp
@@ -132,6 +133,7 @@ add_library(morwha_engine OBJECT
     modules/engine/src/FormRefResolver.cpp
     modules/engine/src/GeneticSpecBuilder.cpp
     modules/engine/src/HeadPartPoolIndexer.cpp
+    modules/engine/src/HybridChildSkinSupport.cpp
     modules/engine/src/HybridSkinService.cpp
     modules/engine/src/LiveActorMeshExtractor.cpp
     modules/engine/src/MortalHeritageKeywordService.cpp
@@ -174,6 +176,7 @@ target_precompile_headers(morwha_app REUSE_FROM morwha_pch_engine)
 
 add_library(morwha_bridge_papyrus OBJECT
     modules/bridge_papyrus/src/ConsoleCommands.cpp
+    modules/bridge_papyrus/src/ConsoleKidCommands.cpp
     modules/bridge_papyrus/src/ConsoleRacePairSpawner.cpp
     modules/bridge_papyrus/src/PapyrusInterface.cpp
 )

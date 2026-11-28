@@ -1,5 +1,6 @@
 #include "morwha/engine/HybridSkinService.h"
 
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/TesNpcHydrator.h"
@@ -26,13 +27,14 @@ namespace MORWHA::Engine {
         constexpr std::string_view kGeneratedRelDir = "Actors\\Character\\MORWHA\\Generated\\";
         constexpr std::string_view kGeneratedDiskDir = "Data/Textures/Actors/Character/MORWHA/Generated";
         constexpr std::string_view kCacheManifestPath = "Data/SKSE/Plugins/MORWHA/GeneratedSkinCache.json";
-        constexpr std::uint32_t kCacheFormatVersion = 4u;
+        constexpr std::uint32_t kCacheFormatVersion = 5u;
 
         constexpr std::uint32_t kNordRaceFormId = 0x013746u;
         constexpr std::uint32_t kKhajiitRaceFormId = 0x013745u;
         constexpr std::uint32_t kArgonianRaceFormId = 0x013740u;
         constexpr std::uint32_t kSkinNakedFormId = 0x000D64u;
         constexpr std::uint32_t kSkinNakedBeastFormId = 0x069CE3u;
+        constexpr std::uint32_t kNakedChildFormId = 0x06C5FDu;
 
         [[nodiscard]] std::string ToLowerAscii(std::string_view sv) {
             std::string out;
@@ -490,6 +492,8 @@ namespace MORWHA::Engine {
                 }
             }
         }
+
+        DiscoverChildHumanoidBaseSkinPaths(childBasePaths_);
     }
 
     HybridSkinService::VfsTextureMeta HybridSkinService::ProbeVfsTexture(std::string_view relTexPath) {
@@ -605,6 +609,7 @@ namespace MORWHA::Engine {
         availableStencilFiles_.clear();
         vfsMetaCache_.clear();
         generatedSlotPaths_.clear();
+        generatedChildSlotPaths_.clear();
         archetypeTxstCache_.clear();
         hybridArmaCache_.clear();
         hybridSkinArmorCache_.clear();
@@ -642,7 +647,7 @@ namespace MORWHA::Engine {
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t0).count();
         MORWHA_LOG_INFO(
-            "HybridSkinService: Initialized (enabled={}, resMode={}, stencils={}, bodyUv=[humF={},humM={},khajF={},khajM={},argF={},argM={}], generatedFiles={}, cachedFiles={}, elapsed={} ms, ready=[humF={},humM={},khajF={},khajM={},argF={},argM={}])",
+            "HybridSkinService: Initialized (enabled={}, resMode={}, stencils={}, bodyUv=[humF={},humM={},khajF={},khajM={},argF={},argM={}], childUv=[F={},M={}], generatedFiles={}, cachedFiles={}, elapsed={} ms, ready=[humF={},humM={},khajF={},khajM={},argF={},argM={},childF={},childM={}])",
             enabled_,
             State::GeneratedSkinResolutionToString(resolutionMode_),
             availableStencilFiles_.size(),
@@ -652,6 +657,8 @@ namespace MORWHA::Engine {
             Core::BodyUvFamilyStem(basePaths_[1][0].uvFamily),
             Core::BodyUvFamilyStem(basePaths_[2][1].uvFamily),
             Core::BodyUvFamilyStem(basePaths_[2][0].uvFamily),
+            Core::ChildSkinUvFamilyStem(childBasePaths_[1].uvFamily),
+            Core::ChildSkinUvFamilyStem(childBasePaths_[0].uvFamily),
             stats.generatedFiles,
             stats.cachedFiles,
             elapsedMs,
@@ -660,7 +667,9 @@ namespace MORWHA::Engine {
             basePaths_[1][1].valid,
             basePaths_[1][0].valid,
             basePaths_[2][1].valid,
-            basePaths_[2][0].valid);
+            basePaths_[2][0].valid,
+            childBasePaths_[1].valid,
+            childBasePaths_[0].valid);
     }
 
     void HybridSkinService::UpdateSettings(const SynthesisSettings& settings) {
@@ -678,6 +687,7 @@ namespace MORWHA::Engine {
         const bool newlyEnabled = (!wasEnabled && enabled_);
         if (modeChanged) {
             generatedSlotPaths_.clear();
+            generatedChildSlotPaths_.clear();
             archetypeTxstCache_.clear();
             hybridArmaCache_.clear();
             hybridSkinArmorCache_.clear();
@@ -721,6 +731,16 @@ namespace MORWHA::Engine {
                !FindStencilPath(fam, sex, SkinSurfaceSlot::Hands, sampleKind).empty();
     }
 
+    bool HybridSkinService::IsChildCoatGroupReadyForSettings(
+        Core::HybridCoatGroup group,
+        Foundation::Sex sex,
+        bool enableGeneratedHybridSkins) const noexcept {
+        if (!initialized_ || !enableGeneratedHybridSkins) {
+            return false;
+        }
+        return IsChildHybridCoatGroupReady(childBasePaths_, availableStencilFiles_, group, sex);
+    }
+
     void HybridSkinService::PrewarmAllHybridSkins(PrewarmStats& outStats) {
         outStats = {};
         const auto catalog = Core::GetHybridCoatCatalog();
@@ -755,6 +775,41 @@ namespace MORWHA::Engine {
             }
             for (const auto sex : { Foundation::Sex::Female, Foundation::Sex::Male }) {
                 (void)EnsureTailCoatMaps(tailKind, sex, tailCoats, outStats);
+            }
+        }
+
+        {
+            std::vector<const Core::HybridCoatDescriptor*> childCoats;
+            for (const auto& coat : catalog) {
+                if (coat.group == Core::HybridCoatGroup::HumanoidKhajiitFur ||
+                    coat.group == Core::HybridCoatGroup::HumanoidArgonianLizard) {
+                    childCoats.push_back(&coat);
+                }
+            }
+            if (!childCoats.empty()) {
+                for (const auto sex : { Foundation::Sex::Female, Foundation::Sex::Male }) {
+                    if (!childBasePaths_[static_cast<std::size_t>(sex)].valid) {
+                        continue;
+                    }
+                    for (const auto slot : {
+                             ChildSkinSurfaceSlot::Face,
+                             ChildSkinSurfaceSlot::Body,
+                             ChildSkinSurfaceSlot::Hands }) {
+                        (void)PrewarmChildSurfaceSlotMaps(
+                            childBasePaths_,
+                            availableStencilFiles_,
+                            sex,
+                            slot,
+                            childCoats,
+                            resolutionMode_,
+                            kCacheFormatVersion,
+                            cacheFingerprints_,
+                            cacheDirty_,
+                            generatedChildSlotPaths_,
+                            outStats.generatedFiles,
+                            outStats.cachedFiles);
+                    }
+                }
             }
         }
 
@@ -1323,6 +1378,110 @@ namespace MORWHA::Engine {
         return &it->second;
     }
 
+    const HybridSkinService::GeneratedArchetypeSet*
+    HybridSkinService::GetOrGenerateChildArchetypeTextureSets(
+        const Core::HybridCoatDescriptor& coat,
+        Foundation::Sex sex) {
+        if (coat.group != Core::HybridCoatGroup::HumanoidKhajiitFur &&
+            coat.group != Core::HybridCoatGroup::HumanoidArgonianLizard) {
+            return nullptr;
+        }
+        const std::string cacheKey = MakeChildArchetypeCacheKey(coat.id, sex, resolutionMode_);
+        if (const auto it = archetypeTxstCache_.find(cacheKey); it != archetypeTxstCache_.end()) {
+            return &it->second;
+        }
+
+        const auto sexIdx = static_cast<std::size_t>(sex);
+        if (sexIdx >= 2u || !childBasePaths_[sexIdx].valid) {
+            return nullptr;
+        }
+
+        auto resolveChildSlot = [&](ChildSkinSurfaceSlot slot,
+                                    ChildGeneratedPartPaths& outPaths) -> bool {
+            const std::string key = MakeChildCoatSlotCacheKey(coat.id, sex, slot, resolutionMode_);
+            if (const auto it = generatedChildSlotPaths_.find(key);
+                it != generatedChildSlotPaths_.end()) {
+                outPaths = it->second;
+                return VfsTextureExists(outPaths.diffuseRel) && VfsTextureExists(outPaths.normalRel);
+            }
+            const Core::HybridCoatDescriptor* singleCoat = &coat;
+            std::size_t genFiles = 0u, cachedFiles = 0u;
+            if (!PrewarmChildSurfaceSlotMaps(
+                    childBasePaths_,
+                    availableStencilFiles_,
+                    sex,
+                    slot,
+                    std::span(&singleCoat, 1u),
+                    resolutionMode_,
+                    kCacheFormatVersion,
+                    cacheFingerprints_,
+                    cacheDirty_,
+                    generatedChildSlotPaths_,
+                    genFiles,
+                    cachedFiles)) {
+                return false;
+            }
+            SaveCacheManifest();
+            cacheDirty_ = false;
+            const auto it = generatedChildSlotPaths_.find(key);
+            if (it == generatedChildSlotPaths_.end()) {
+                return false;
+            }
+            outPaths = it->second;
+            return VfsTextureExists(outPaths.diffuseRel) && VfsTextureExists(outPaths.normalRel);
+        };
+
+        ChildGeneratedPartPaths facePaths{}, bodyPaths{}, handsPaths{};
+        if (!resolveChildSlot(ChildSkinSurfaceSlot::Face, facePaths) ||
+            !resolveChildSlot(ChildSkinSurfaceSlot::Body, bodyPaths) ||
+            !resolveChildSlot(ChildSkinSurfaceSlot::Hands, handsPaths)) {
+            MORWHA_LOG_WARN(
+                "HybridSkinService: Failed resolving child hybrid skin maps for '{}' (sex={})",
+                coat.id,
+                static_cast<unsigned>(sex));
+            return nullptr;
+        }
+
+        GeneratedArchetypeSet set{};
+        set.faceTxst = CreateRuntimeChildSkinTextureSet("MORWHA_TxFace_" + cacheKey, facePaths);
+        set.bodyTxst = CreateRuntimeChildSkinTextureSet("MORWHA_TxBody_" + cacheKey, bodyPaths);
+        set.handsTxst = CreateRuntimeChildSkinTextureSet("MORWHA_TxHands_" + cacheKey, handsPaths);
+        if (!set.faceTxst || !set.bodyTxst || !set.handsTxst) {
+            return nullptr;
+        }
+
+        const auto tailKind = (coat.group == Core::HybridCoatGroup::HumanoidKhajiitFur)
+            ? State::BeastTailKind::Khajiit
+            : State::BeastTailKind::Argonian;
+        const std::string tailKey = MakeCoatSlotCacheKey(coat.id, sex, "tail", resolutionMode_);
+        if (!generatedSlotPaths_.contains(tailKey)) {
+            const Core::HybridCoatDescriptor* singleCoat = &coat;
+            PrewarmStats stats{};
+            (void)EnsureTailCoatMaps(tailKind, sex, std::span(&singleCoat, 1u), stats);
+            SaveCacheManifest();
+            cacheDirty_ = false;
+        }
+        if (const auto tIt = generatedSlotPaths_.find(tailKey);
+            tIt != generatedSlotPaths_.end() && VfsTextureExists(tIt->second.diffuseRel)) {
+            set.tailTxst = CreateRuntimeSkinTextureSet("MORWHA_TxTail_" + cacheKey, tIt->second);
+        }
+
+        runtimeHybridFaceTxsts_.push_back(set.faceTxst);
+
+        MORWHA_LOG_INFO(
+            "HybridSkinService: Bound child hybrid TXSTs '{}' (sex={}, uv={}, msn={}, faceTx={:08X}, bodyTx={:08X}, handsTx={:08X})",
+            coat.id,
+            static_cast<unsigned>(sex),
+            Core::ChildSkinUvFamilyStem(childBasePaths_[sexIdx].uvFamily),
+            bodyPaths.usesModelSpaceNormals,
+            set.faceTxst->GetFormID(),
+            set.bodyTxst->GetFormID(),
+            set.handsTxst->GetFormID());
+
+        const auto [it, _] = archetypeTxstCache_.emplace(cacheKey, set);
+        return &it->second;
+    }
+
     RE::TESObjectARMA* HybridSkinService::GetOrCreateHybridArmaClone(
         RE::TESObjectARMA* srcArma,
         Foundation::Sex sex,
@@ -1436,7 +1595,9 @@ namespace MORWHA::Engine {
             return result;
         }
 
-        const auto* txstSet = GetOrGenerateArchetypeTextureSets(*coat, sex);
+        const auto* txstSet = IsEffectiveChildRace(resolvedRace)
+            ? GetOrGenerateChildArchetypeTextureSets(*coat, sex)
+            : GetOrGenerateArchetypeTextureSets(*coat, sex);
         if (!txstSet) {
             return result;
         }
@@ -1514,6 +1675,14 @@ namespace MORWHA::Engine {
         std::uint32_t clonedBodyCount = 0u;
         std::uint32_t clonedHandsCount = 0u;
 
+        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
+        const bool skeletonSupportsTail =
+            !isChildSkin || ChildRaceCatalog::GetSingleton().HasTailBone01(resolvedRace, sex);
+        const bool preserveNativeBeastTail =
+            (tailArma == nullptr) &&
+            skeletonSupportsTail &&
+            (ResolveRaceGroup(resolvedRace) != Core::RaceGroup::Humanoid) &&
+            effectiveBaseSkin->HasPartOf(Slot::kTail);
         auto appendHybridizedAddonsFrom = [&](RE::TESObjectARMO* donorSkin, bool onlyCoreBodyHandsFeet) {
             if (!donorSkin) {
                 return;
@@ -1522,10 +1691,13 @@ namespace MORWHA::Engine {
                 if (!a) {
                     continue;
                 }
-                if (tailArma != nullptr && a->HasPartOf(Slot::kTail)) {
+                if (a->HasPartOf(Slot::kTail) && !preserveNativeBeastTail) {
                     continue;
                 }
                 const bool isGenitalAddon = a->HasPartOf(Slot::kModPelvisSecondary);
+                if (isChildSkin && isGenitalAddon) {
+                    continue;
+                }
                 const bool isCoreBodyFeet = !isGenitalAddon && (a->HasPartOf(Slot::kBody) || a->HasPartOf(Slot::kFeet));
                 const bool isCoreHands = !isGenitalAddon && !isCoreBodyFeet && a->HasPartOf(Slot::kHands);
                 if (onlyCoreBodyHandsFeet && !isCoreBodyFeet && !isCoreHands) {
@@ -1561,8 +1733,9 @@ namespace MORWHA::Engine {
         if (clonedBodyCount == 0u || clonedHandsCount == 0u) {
             if (auto* dataHandler = RE::TESDataHandler::GetSingleton()) {
                 const BaseSkinFamily fam = FamilyForCoatGroup(coat->group);
-                const std::uint32_t fallbackFormId =
-                    (fam == BaseSkinFamily::Humanoid) ? kSkinNakedFormId : kSkinNakedBeastFormId;
+                const std::uint32_t fallbackFormId = IsEffectiveChildRace(resolvedRace)
+                    ? kNakedChildFormId
+                    : ((fam == BaseSkinFamily::Humanoid) ? kSkinNakedFormId : kSkinNakedBeastFormId);
                 if (auto* vanillaSkin = dataHandler->LookupForm<RE::TESObjectARMO>(fallbackFormId, "Skyrim.esm");
                     vanillaSkin && vanillaSkin != effectiveBaseSkin) {
                     appendHybridizedAddonsFrom(vanillaSkin, /*onlyCoreBodyHandsFeet=*/true);
@@ -1587,9 +1760,21 @@ namespace MORWHA::Engine {
                      Slot::kFeet,
                      Slot::kTail,
                      Slot::kModPelvisSecondary }) {
+                if (isChildSkin && reqSlot == Slot::kModPelvisSecondary) {
+                    continue;
+                }
+                if (reqSlot == Slot::kTail && tailArma == nullptr && !preserveNativeBeastTail) {
+                    continue;
+                }
                 if (a->HasPartOf(reqSlot)) {
                     customSkin->AddSlotToMask(reqSlot);
                 }
+            }
+        }
+        if (isChildSkin) {
+            if (auto* tngIgnoredKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Ignored");
+                tngIgnoredKw && !customSkin->HasKeyword(tngIgnoredKw)) {
+                customSkin->AddKeyword(tngIgnoredKw);
             }
         }
 
@@ -1629,7 +1814,9 @@ namespace MORWHA::Engine {
 
         // Also recognize external runtime wrappers (e.g. TheNewGentleman's TNG_Skin_Bxx) that
         // copied our MORWHA_HybARMA_* & tail addons and appended a Slot 52 genital addon:
-        const std::string cacheKey = MakeArchetypeCacheKey(hybridSkinId, sex, resolutionMode_);
+        const std::string cacheKey = IsEffectiveChildRace(resolvedRace)
+            ? MakeChildArchetypeCacheKey(hybridSkinId, sex, resolutionMode_)
+            : MakeArchetypeCacheKey(hybridSkinId, sex, resolutionMode_);
         const auto txIt = archetypeTxstCache_.find(cacheKey);
         if (txIt == archetypeTxstCache_.end()) {
             return false;
@@ -1673,6 +1860,12 @@ namespace MORWHA::Engine {
         }
 
         // Repair BOD2 biped slot mask in place if the external wrapper started with BOD2 == 0.
+        const bool isChildTarget = IsEffectiveChildRace(resolvedRace);
+        const bool allowTailSlot =
+            (expectedTail != nullptr) ||
+            ((!isChildTarget || ChildRaceCatalog::GetSingleton().HasTailBone01(resolvedRace, sex)) &&
+             ResolveRaceGroup(resolvedRace) != Core::RaceGroup::Humanoid &&
+             skin->HasPartOf(Slot::kTail));
         for (auto* a : skin->armorAddons) {
             if (!a || !a->IsValidRace(resolvedRace)) {
                 continue;
@@ -1683,6 +1876,12 @@ namespace MORWHA::Engine {
                      Slot::kFeet,
                      Slot::kTail,
                      Slot::kModPelvisSecondary }) {
+                if (isChildTarget && reqSlot == Slot::kModPelvisSecondary) {
+                    continue;
+                }
+                if (reqSlot == Slot::kTail && !allowTailSlot) {
+                    continue;
+                }
                 if (a->HasPartOf(reqSlot)) {
                     skin->AddSlotToMask(reqSlot);
                 }
@@ -1756,6 +1955,32 @@ namespace MORWHA::Engine {
             };
         }
 
+        auto childPathsToJson = [](const ChildSurfaceSourcePaths& s) {
+            return nlohmann::json{
+                { "diffuse", s.diffuseRel },
+                { "normal", s.normalRel },
+                { "subsurface", s.subsurfRel },
+                { "specular", s.specRel },
+                { "detail", s.detailRel }
+            };
+        };
+        nlohmann::json childObj = nlohmann::json::object();
+        for (const auto [sIdx, sName] : {
+                 std::pair{ std::size_t{ 0u }, "Male" },
+                 std::pair{ std::size_t{ 1u }, "Female" } }) {
+            const auto& cp = childBasePaths_[sIdx];
+            childObj[sName] = nlohmann::json{
+                { "valid", cp.valid },
+                { "uvFamily", Core::ChildSkinUvFamilyStem(cp.uvFamily) },
+                { "faceUsesModelSpaceNormals", cp.faceUsesModelSpaceNormals },
+                { "bodyUsesModelSpaceNormals", cp.bodyUsesModelSpaceNormals },
+                { "handsUsesModelSpaceNormals", cp.handsUsesModelSpaceNormals },
+                { "face", childPathsToJson(cp.face) },
+                { "body", childPathsToJson(cp.body) },
+                { "hands", childPathsToJson(cp.hands) }
+            };
+        }
+
         nlohmann::json root{
             { "initialized", initialized_ },
             { "enabled", enabled_ },
@@ -1767,6 +1992,7 @@ namespace MORWHA::Engine {
             { "runtimeHybridSkinCount", runtimeHybridSkins_.size() },
             { "runtimeHybridFacePartCount", runtimeHybridFaceParts_.size() },
             { "basePaths", std::move(baseObj) },
+            { "childBasePaths", std::move(childObj) },
             { "tailSourcePaths", std::move(tailObj) }
         };
         return root.dump(2);

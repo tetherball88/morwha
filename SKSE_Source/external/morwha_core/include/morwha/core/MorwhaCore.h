@@ -70,11 +70,48 @@ namespace MORWHA::Core {
         Sam = 5
     };
 
+    enum class ChildSkinUvFamily : std::uint8_t {
+        ChildVanilla = 0,
+        ChildRsc = 1
+    };
+
     enum class MortalMacroGroup : std::uint8_t {
         Man = 0,
         Mer = 1,
         Beast = 2,
         Other = 3
+    };
+
+    enum class MissingChildRaceReason : std::uint8_t {
+        None = 0,
+        MissingHumanChildRace = 1,
+        MissingMerChildPack = 2,
+        MissingBeastChildPack = 3
+    };
+
+    struct ChildRaceIdentityProbe {
+        bool hasChildFlag{ false };
+        std::uint32_t ownSkyrimLocalId{ 0u };
+        float maleHeight{ 1.0f };
+        float femaleHeight{ 1.0f };
+        bool hasDefaultChildVoice{ false };
+        bool sharesCanonicalChildSkin{ false };
+        std::string_view editorId{};
+    };
+
+    struct ChildRaceCandidateView {
+        std::string_view canonicalStem{};
+        MortalMacroGroup macroGroup{ MortalMacroGroup::Man };
+        std::uint32_t loadOrderRank{ 0u };
+    };
+
+    struct JuvenileRaceResolution {
+        bool ok{ false };
+        MissingChildRaceReason missingReason{ MissingChildRaceReason::None };
+        std::size_t selectedCandidateIndex{ 0 };
+        std::string selectedCanonicalStem{};
+        InheritedParentSlot chosenParentSlot{ InheritedParentSlot::ParentA };
+        bool usedCrossGroupParentFallback{ false };
     };
 
     struct MortalHeritageSummary {
@@ -357,6 +394,7 @@ namespace MORWHA::Core {
         const OpaqueTargetRig* targetRig{ nullptr };
         Foundation::Sex targetSex{ Foundation::Sex::Female };
         bool isOneDonorRelative{ false };
+        bool isJuvenileTarget{ false };
         const DonorMeshInput* donorA{ nullptr };
         const DonorMeshInput* donorB{ nullptr };
         std::array<float, static_cast<std::size_t>(Foundation::FaceCluster::kCount)> clusterDominanceA{};
@@ -396,7 +434,8 @@ namespace MORWHA::Core {
     [[nodiscard]] Foundation::FaceMorphVector SynthesizeZeroDonorMorphs(
         Foundation::Sex targetSex,
         const Foundation::FaceMorphVector& anchor,
-        const std::array<float, Foundation::kVanillaFaceMorphCount>& noise) noexcept;
+        const std::array<float, Foundation::kVanillaFaceMorphCount>& noise,
+        bool isJuvenileTarget = false) noexcept;
 
     [[nodiscard]] RecombinedPhenotype RecombineOneDonor(
         const DonorPhenotype& donorA,
@@ -406,7 +445,8 @@ namespace MORWHA::Core {
         Foundation::RgbColor fallbackRacialSkin,
         Foundation::RgbColor fallbackRacialHair,
         Foundation::Seed64 seed,
-        float targetRaceHeight = 1.0f) noexcept;
+        float targetRaceHeight = 1.0f,
+        bool isJuvenileTarget = false) noexcept;
 
     [[nodiscard]] RecombinedPhenotype RecombineTwoDonors(
         const DonorPhenotype& donorA,
@@ -416,7 +456,8 @@ namespace MORWHA::Core {
         const Foundation::FaceMorphVector& targetAnchor,
         Foundation::Seed64 seed,
         float targetRaceHeight = 1.0f,
-        bool allowCrossRaceMorphs = false) noexcept;
+        bool allowCrossRaceMorphs = false,
+        bool isJuvenileTarget = false) noexcept;
 
     // --- Binary .tri / .nif / .dds Asset Parsers & Mesh Probes ---
     [[nodiscard]] TriAssetPtr LoadTriAsset(std::span<const std::uint8_t> bytes);
@@ -444,7 +485,25 @@ namespace MORWHA::Core {
     [[nodiscard]] EyeMeshProbe ProbeEyeMeshNif(std::span<const std::uint8_t> nifBytes);
     [[nodiscard]] bool IsEyeMeshProbeValidAndBilateral(const EyeMeshProbe& probe) noexcept;
     [[nodiscard]] bool AreEyeMeshProbesCompatible(const EyeMeshProbe& a, const EyeMeshProbe& b) noexcept;
+    [[nodiscard]] bool AreEyeMeshUvLayoutsCompatible(
+        std::span<const std::uint8_t> eyeNifBytesA,
+        std::span<const std::uint8_t> eyeNifBytesB);
     [[nodiscard]] bool IsHairMeshCrownSparse(std::span<const std::uint8_t> nifBytes);
+    [[nodiscard]] bool IsChildHairMeshEligible(std::span<const std::uint8_t> nifBytes);
+    [[nodiscard]] bool IsChildHairCompatibleWithHeadMesh(
+        std::span<const std::uint8_t> hairNifBytes,
+        std::span<const std::uint8_t> headNifBytes);
+    [[nodiscard]] bool IsChildOutfitMeshCompatible(
+        std::span<const std::uint8_t> outfitTorsoNifBytes,
+        std::span<const std::uint8_t> childHeadNifBytes,
+        std::span<const std::uint8_t> childBodyNifBytes);
+    [[nodiscard]] bool HasNifBoneNode(
+        std::span<const std::uint8_t> nifBytes,
+        std::string_view boneName) noexcept;
+    [[nodiscard]] bool SpliceTailBonesIntoSkeletonNif(
+        std::span<const std::uint8_t> baseSkeletonNifBytes,
+        std::span<const std::uint8_t> optionalBeastSkeletonNifBytes,
+        std::vector<std::uint8_t>& outSplicedNifBytes);
 
     [[nodiscard]] bool PlanDdsSlice(
         std::span<const std::uint8_t> headerBytes,
@@ -545,7 +604,8 @@ namespace MORWHA::Core {
         const OpaqueRaceRig* rig,
         Foundation::FaceMorphVector& ioFaceMorphs,
         std::span<const std::int32_t> allowedEyesPresets = {},
-        std::span<const std::int32_t> allowedMouthPresets = {});
+        std::span<const std::int32_t> allowedMouthPresets = {},
+        bool isJuvenileTarget = false);
 
     [[nodiscard]] MeshProjectionOutput ProjectDonorMeshesToTargetMorphs(
         const MeshProjectionRequest& request);
@@ -689,7 +749,8 @@ namespace MORWHA::Core {
         Foundation::Sex targetSex,
         float targetRaceSexHeight,
         bool allowSupernaturalEyes,
-        Foundation::Seed64 seed) noexcept;
+        Foundation::Seed64 seed,
+        bool isJuvenileTarget = false) noexcept;
 
     // --- Hybrid Skin Stencils & Direct-to-DDS Compositors ---
     [[nodiscard]] SkinStencilPtr LoadSkinStencilFile(const std::filesystem::path& filePath);
@@ -704,6 +765,10 @@ namespace MORWHA::Core {
     [[nodiscard]] BodyUvFamily ClassifyBodyMeshUvFamily(
         std::span<const std::uint8_t> nifBytes,
         Foundation::Sex sex);
+    [[nodiscard]] std::string_view ChildSkinUvFamilyStem(ChildSkinUvFamily family) noexcept;
+    [[nodiscard]] ChildSkinUvFamily ClassifyChildSkinUvFamily(
+        std::span<const std::uint8_t> headNifBytes,
+        std::span<const std::uint8_t> bodyNifBytes);
     [[nodiscard]] float DefaultSubsurfaceKeepForStencil(HybridStencilKind kind) noexcept;
 
     [[nodiscard]] SkinMapDimensions ResolveHybridSkinDimensions(
@@ -779,7 +844,15 @@ namespace MORWHA::Core {
         std::vector<std::uint8_t>& outDdsBytes,
         const ParallelForSliceFn& parallelFor = {});
 
-    // --- Mixed-Race Heritage & Runtime Keyword Classification ---
+    [[nodiscard]] bool BuildHybridTangentNormalSpecDds(
+        std::span<const std::uint8_t> baseTangentNormalSpecRgba,
+        std::uint32_t width,
+        std::uint32_t height,
+        const OpaqueSkinStencil* stencil,
+        std::vector<std::uint8_t>& outDdsBytes,
+        const ParallelForSliceFn& parallelFor = {});
+
+    // --- Mixed-Race Heritage, Child Race Resolution & Runtime Keyword Classification ---
     [[nodiscard]] std::string CanonicalHeritageRaceStem(
         std::string_view rawEditorId,
         std::uint32_t skyrimLocalFormId = 0u);
@@ -787,6 +860,30 @@ namespace MORWHA::Core {
     [[nodiscard]] MortalMacroGroup ClassifyMortalMacroGroup(
         std::string_view canonicalRaceStem,
         std::string_view rawEditorId = {}) noexcept;
+
+    [[nodiscard]] bool IsEffectiveChildRaceRecord(const ChildRaceIdentityProbe& probe) noexcept;
+
+    [[nodiscard]] std::string ClassifyChildRaceAncestryStem(
+        std::string_view ownEditorId,
+        std::uint32_t ownSkyrimLocalId = 0u,
+        std::string_view morphRaceEditorId = {},
+        std::uint32_t morphSkyrimLocalId = 0u);
+
+    [[nodiscard]] JuvenileRaceResolution ResolveSingleJuvenileTargetRace(
+        std::span<const ChildRaceCandidateView> installedCandidates,
+        std::string_view adultCanonicalStem,
+        MortalMacroGroup adultMacroGroup,
+        Foundation::Seed64 seed);
+
+    [[nodiscard]] JuvenileRaceResolution ResolveTwoDonorJuvenileTargetRace(
+        std::span<const ChildRaceCandidateView> installedCandidates,
+        std::string_view stemA,
+        MortalMacroGroup groupA,
+        std::string_view stemB,
+        MortalMacroGroup groupB,
+        BeastChimeraTier effectiveChimeraTier,
+        std::optional<InheritedParentSlot> forcedParent,
+        Foundation::Seed64 seed);
 
     [[nodiscard]] MortalHeritageSummary ResolveMortalHeritage(
         std::string_view primaryRaceEdid,

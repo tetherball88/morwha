@@ -39,15 +39,26 @@ namespace MORWHA::Engine {
 
     [[nodiscard]] bool IsMerRace(const RE::TESRace* race);
 
+    /// Returns true for both standard RACE_DATA::Flag::kChild races and Playable-Child race
+    /// overhauls/additions (such as RS Elven and Beast Children or RS Children Playable) that
+    /// strip Flag::kChild while retaining juvenile stature and child race markers.
+    [[nodiscard]] bool IsEffectiveChildRace(const RE::TESRace* race) noexcept;
+
     [[nodiscard]] RE::TESRace::FaceRelatedData* ResolveRaceFaceRelatedData(
         RE::TESRace* race,
         Foundation::Sex sex) noexcept;
 
     /// Unwraps Vampire/Elder/Custom-head-framework races (UBE, COtR, CITRUS, etc.) to a playable
     /// Vanilla/HPH FaceGen TESRace matching their biological Skyrim ancestry (Nord, Imperial, ...).
+    /// When allowChildRace is true, indexed mortal kChild races with valid FaceRelatedData pass through.
     [[nodiscard]] RE::TESRace* UnwrapToPlayableSynthesisRace(
         RE::TESRace* candidate,
-        Foundation::Sex sex) noexcept;
+        Foundation::Sex sex,
+        bool allowChildRace = false) noexcept;
+
+    /// Populates exact vanilla Skyrim.esm / HearthFires.esm child archetype, AI, and RPG defaults
+    /// (Child class 0x013279, seeded ChildOutfit01..05, Cowardly/Unaggressive/NoCrime, level 4, non-essential).
+    void ApplyVanillaChildDefaultsToSpec(State::DynamicNpcSpec& spec);
 
     [[nodiscard]] const RE::TESRace::FaceRelatedData::TintAsset* FindRaceTintAsset(
         const RE::TESRace::FaceRelatedData* faceRelated,

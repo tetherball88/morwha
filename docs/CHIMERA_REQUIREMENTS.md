@@ -60,7 +60,17 @@ M.O.R.W.H.A inspects pooled Humanoid `kEyes` `.dds` textures at load time to det
 
 | Mod | Plugin & Assets | Behavior & Lineage Mapping |
 | :--- | :--- | :--- |
-| **M.O.R.W.H.A - Hybrid Skin Stencils** *(Companion Asset Pack)* | `MORWHA_SkinStencils_v1.0.0.zip` (`SKSE/Plugins/MORWHA/SkinStencils/*.mrst`) | Separate one-time asset download containing 62 pre-baked `.mrst` hybrid skin stencils (`fur_tabby`, `fur_spotted`, `lizard_pebble`, `lizard_keeled` across `Face`, `Body+Feet`, and `Hands` for `HPH`/Vanilla Heads, Beast-Cross Heads, and automatically detected `CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla`, `UBE` Female + `HIMBO`/`SOS`, `Vanilla`/`TNG` Male body meshes). Pre-generates & caches 4-map `BGSTextureSet`s (`.dds` + `_msn.dds` + `_s.dds` + `_sk.dds`) plus coat-matched tail diffuse sets at game start (`kDataLoaded`) in `Data/Textures/Actors/Character/MORWHA/Generated/` — respecting native installed 1K/2K/4K resolution per map (`sGeneratedSkinResolution = auto`), verified in `<15 ms` on subsequent launches via `GeneratedSkinCache.json`, with zero spawn-time wait and zero SKEE `[Ovl0]` mesh duplication. |
+| **M.O.R.W.H.A - Hybrid Skin Stencils** *(Companion Asset Pack)* | `MORWHA_SkinStencils_v1.0.0.zip` (`SKSE/Plugins/MORWHA/SkinStencils/*.mrst`) | Separate one-time asset download containing 90 pre-baked `.mrst` hybrid skin stencils (`62` adult + `28` young-child stencils across `fur_tabby`, `fur_spotted`, `lizard_pebble`, `lizard_keeled` for `Face`, `Body+Feet`, and `Hands` across `HPH`/Vanilla Adult Heads, Beast-Cross Heads, `CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla`, `UBE` Female + `HIMBO`/`SOS`, `Vanilla`/`TNG` Male body meshes, plus Vanilla/TK `1,211v` tangent-space and RS Children `996v` model-space child skins). Pre-generates & caches runtime `BGSTextureSet`s at game start (`kDataLoaded`) in `Data/Textures/Actors/Character/MORWHA/Generated/` — respecting native installed 1K/2K/4K resolution per map (`sGeneratedSkinResolution = auto`), verified in `<15 ms` on subsequent launches via `GeneratedSkinCache.json`, with zero spawn-time wait and zero SKEE `[Ovl0]` mesh duplication. |
+
+### G. Young Children (`AgeBracket::Child` / `mkid` — Optional Child Overhauls & Race Packs)
+
+M.O.R.W.H.A supports **Vanilla**, **Simple Children + TK Children**, and **RS Children Overhaul** out of the box for Human children and **Chimera Tier-2 `Man × Beast`** young children. Pure **Mer/Orc** and pure **Beast × Beast** young children require an installed child race pack for that group (failing closed cleanly otherwise):
+- **Vanilla or Simple + TK Ecosystem**:
+  - **Mer & Orc Children**: *Kidmer - Adoptable Elf Children* (`Kidmer - Adoptable Elf Children 1_2.esp`)
+  - **Khajiit & Argonian Children**: *BeastHHBB - Adoptable Beast Children* (`BeastHHBB - Adoptable Beast Children.esp`)
+- **RS Children Ecosystem**:
+  - **Mer, Orc, Khajiit & Argonian Children**: *RS Elven and Beast Children* (`RSChildren.esp` — supported seamlessly even though it strips `RACE_DATA::Flag::kChild` to make child races playable, as is base *RS Children Overhaul*'s Playable option)
+  - *(Note: When an installed child skeleton such as RS Children's `skeletonkids.nif` omits `TailBone01`, M.O.R.W.H.A automatically splices `TailBone01`–`TailBone05` into a loose VFS skeleton override at `kDataLoaded` and patches any pre-cached `BSModelDB` prototype skeleton in RAM so animated Tier-2 tails work immediately without restarting.)*
 
 ---
 

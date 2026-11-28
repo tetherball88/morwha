@@ -92,6 +92,15 @@ namespace MORWHA::Engine {
         [[nodiscard]] bool IsRuntimeAccessoryHeadPartClone(
             const RE::BGSHeadPart* part) const noexcept;
 
+        [[nodiscard]] bool IsRuntimeChildEyePart(
+            const RE::BGSHeadPart* part) const noexcept;
+
+        [[nodiscard]] RE::BGSHeadPart* GetOrCreateChildEyeClone(
+            RE::BGSHeadPart* canonicalChildEye,
+            const RE::BGSHeadPart* donorEyeSource);
+
+        void RegisterLiveTailCapableChildRace(RE::TESRace* childRace);
+
         [[nodiscard]] RE::BGSHeadPart* ResolveRaceCompatibleAccessoryHeadPart(
             RE::BGSHeadPart* part,
             const RE::TESRace* resolvedRace);
@@ -187,6 +196,7 @@ namespace MORWHA::Engine {
         std::vector<RE::TESRace*> humanoidRaces_{};
         RE::BGSListForm* humanoidValidRacesList_{ nullptr };
         std::vector<CanonicalMouthSignature> canonicalHumanMouthSignatures_{};
+        std::vector<std::string> canonicalChildMouthModels_{};
 
         RE::TESObjectARMA* clonedTailKhajiit_{ nullptr };
         RE::TESObjectARMA* clonedTailArgonian_{ nullptr };
@@ -207,8 +217,10 @@ namespace MORWHA::Engine {
         std::unordered_map<std::uint64_t, RE::BGSHeadPart*> runtimePromotedHornCache_{};
         std::vector<const RE::BGSHeadPart*> runtimePromotedHornSet_{};
         std::vector<const RE::BGSHeadPart*> runtimeClonedEarSet_{};
-        std::unordered_map<RE::FormID, RE::BGSHeadPart*> runtimeRaceCompatHeadPartCache_{};
+        std::unordered_map<std::uint64_t, RE::BGSHeadPart*> runtimeRaceCompatHeadPartCache_{};
         std::vector<const RE::BGSHeadPart*> runtimeAccessoryHeadPartCloneSet_{};
+        std::unordered_map<std::uint64_t, RE::BGSHeadPart*> runtimeChildEyeCache_{};
+        std::vector<const RE::BGSHeadPart*> runtimeChildEyeSet_{};
         std::unordered_map<std::string, RE::TESObjectARMO*> runtimeSkinCache_{};
         std::vector<const RE::TESObjectARMO*> runtimeChimeraSkinSet_{};
 

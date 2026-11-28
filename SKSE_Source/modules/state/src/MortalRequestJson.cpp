@@ -185,8 +185,8 @@ namespace MORWHA::State {
             std::string* outError) {
             if (val.AsNumber()) {
                 std::uint8_t raw = 0;
-                if (!ParseUIntFromJson(val, raw, field, outError) || raw > 4u) {
-                    return SetJsonError(outError, std::format("Field '{}' ageBracket out of range [0..4]", field));
+                if (!ParseUIntFromJson(val, raw, field, outError) || raw > 5u) {
+                    return SetJsonError(outError, std::format("Field '{}' ageBracket out of range [0..5]", field));
                 }
                 outBracket = static_cast<Foundation::AgeBracket>(raw);
                 return true;
@@ -211,6 +211,11 @@ namespace MORWHA::State {
                 }
                 if (EqualsIgnoreCase(sv, "Elder") || EqualsIgnoreCase(sv, "old")) {
                     outBracket = Foundation::AgeBracket::Elder;
+                    return true;
+                }
+                if (EqualsIgnoreCase(sv, "Child") || EqualsIgnoreCase(sv, "kid") ||
+                    EqualsIgnoreCase(sv, "youngchild") || EqualsIgnoreCase(sv, "young_child")) {
+                    outBracket = Foundation::AgeBracket::Child;
                     return true;
                 }
             }

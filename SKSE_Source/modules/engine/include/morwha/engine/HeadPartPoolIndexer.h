@@ -51,9 +51,14 @@ namespace MORWHA::Engine {
         [[nodiscard]] static bool IsPartCompatibleWithTopology(
             const RE::BGSHeadPart* hp,
             Foundation::TopologyPool topology,
-            bool smpLoaded) noexcept;
+            bool smpLoaded,
+            bool allowStaticChildParts = false) noexcept;
 
         [[nodiscard]] static bool HaveCompatibleEyeGeometry(
+            const RE::BGSHeadPart* a,
+            const RE::BGSHeadPart* b) noexcept;
+
+        [[nodiscard]] static bool HaveCompatibleEyeUvLayout(
             const RE::BGSHeadPart* a,
             const RE::BGSHeadPart* b) noexcept;
 
@@ -89,6 +94,9 @@ namespace MORWHA::Engine {
             const RE::TESRace* targetRace,
             Foundation::Sex sex,
             Foundation::TopologyPool topology) const noexcept;
+
+        [[nodiscard]] bool IsIndexedEyeInAnyPool(
+            const RE::BGSHeadPart* eyePart) const noexcept;
 
         [[nodiscard]] bool IsCompatibleIndexedBrowForRace(
             const RE::BGSHeadPart* browPart,

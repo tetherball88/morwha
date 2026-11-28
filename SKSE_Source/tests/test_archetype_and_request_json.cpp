@@ -115,3 +115,49 @@ MORWHA_TEST(MortalRequestJson, ParsesSpawnAndUpdateRequests) {
     MORWHA_CHECK(updReq.archetype.voiceType.clear);
     MORWHA_CHECK(updReq.stats.replacePerks && updReq.stats.perks.empty());
 }
+
+MORWHA_TEST(ChildAgeBracket, RegistryAndRequestJsonRoundtrip) {
+    DynamicNpcSpec childSpec{};
+    childSpec.slotKey = "child_offspring_0001";
+    childSpec.displayName = "Runa";
+    childSpec.donorMode = DonorMode::TwoDonorOffspring;
+    childSpec.seed = Seed64{ 0x1122334455667788ull };
+    childSpec.ageBracket = AgeBracket::Child;
+    childSpec.raceRef = PluginFormRef{ "Skyrim.esm", 0x02C65Bu };
+    childSpec.sex = Sex::Female;
+    childSpec.npcClassRef = PluginFormRef{ "Skyrim.esm", 0x013279u };
+    childSpec.defaultOutfitRef = PluginFormRef{ "Skyrim.esm", 0x06D92Eu };
+    childSpec.voiceTypeRef = PluginFormRef{ "Skyrim.esm", 0x013AE9u };
+    childSpec.faceMorphs.parts[static_cast<std::size_t>(FacePartSlot::Unknown)] = kUnusedFacePartPreset;
+    childSpec.ai = { .aggression = 0, .confidence = 0, .assistance = 0, .morality = 3, .isProtected = false, .isEssential = false };
+    childSpec.stats.level = 4;
+    childSpec.stats.calcLevelMin = 1;
+    childSpec.stats.calcLevelMax = 4;
+
+    std::string err;
+    MORWHA_REQUIRE(ValidateDynamicNpcSpec(childSpec, &err));
+    const std::string json = SerializeRegistryJson(std::span<const DynamicNpcSpec>(&childSpec, 1));
+    std::vector<DynamicNpcSpec> parsedSpecs;
+    MORWHA_REQUIRE(ParseRegistryJson(json, parsedSpecs, &err));
+    MORWHA_REQUIRE_EQ(parsedSpecs.size(), std::size_t{ 1u });
+    MORWHA_CHECK(parsedSpecs[0] == childSpec);
+    MORWHA_CHECK(parsedSpecs[0].ageBracket == AgeBracket::Child);
+
+    JsonSpawnRequest spawnStr{}, spawnNum{}, spawnAuto{};
+    MORWHA_REQUIRE(ParseJsonSpawnRequest(R"({"donorMode":"child","ageBracket":"Child"})", spawnStr, &err));
+    MORWHA_CHECK(spawnStr.donorMode == DonorMode::TwoDonorOffspring);
+    MORWHA_CHECK(spawnStr.ageBracket == AgeBracket::Child);
+
+    MORWHA_REQUIRE(ParseJsonSpawnRequest(R"({"ageBracket":5})", spawnNum, &err));
+    MORWHA_CHECK(spawnNum.ageBracket == AgeBracket::Child);
+
+    MORWHA_REQUIRE(ParseJsonSpawnRequest(R"({"donorMode":"child"})", spawnAuto, &err));
+    MORWHA_CHECK(spawnAuto.ageBracket == AgeBracket::Auto);
+
+    JsonUpdateRequest updKid{};
+    MORWHA_REQUIRE(ParseJsonUpdateRequest(R"({"ageBracket":"kid"})", updKid, &err));
+    MORWHA_CHECK(updKid.ageBracket == AgeBracket::Child);
+
+    JsonSpawnRequest invalidAge{};
+    MORWHA_CHECK(!ParseJsonSpawnRequest(R"({"ageBracket":6})", invalidAge, &err));
+}

@@ -1,5 +1,6 @@
 #include "morwha/engine/TriProjectorCache.h"
 
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/FaceAnchorCatalog.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
@@ -893,13 +894,16 @@ namespace MORWHA::Engine {
         const std::array<float, 18>& morphNoise,
         Foundation::Seed64 seed,
         bool isOneDonorRelative,
-        bool allowCrossRaceMorphs) {
+        bool allowCrossRaceMorphs,
+        bool isJuvenileTarget) {
         Target3dMorphSynthesisResult out{};
         if (!targetRace) {
             return out;
         }
 
-        RE::TESRace* unwrappedTarget = UnwrapToPlayableSynthesisRace(targetRace, targetSex);
+        const bool effectiveJuvenile = isJuvenileTarget || IsEffectiveChildRace(targetRace);
+        RE::TESRace* unwrappedTarget =
+            UnwrapToPlayableSynthesisRace(targetRace, targetSex, effectiveJuvenile);
         if (!unwrappedTarget) {
             unwrappedTarget = targetRace;
         }
@@ -949,8 +953,16 @@ namespace MORWHA::Engine {
             buf.input.donorCanonicalRig = donorCanon->rig;
             buf.input.donorBaselineRig = baseline;
             if (!isOneDonorRelative && donor->unwrappedDonorRace != unwrappedTarget) {
+                RE::TESRace* targetSpaceDonorRace = donor->unwrappedDonorRace;
+                if (IsEffectiveChildRace(unwrappedTarget) && !IsEffectiveChildRace(targetSpaceDonorRace)) {
+                    if (auto* childSibling =
+                            ChildRaceCatalog::GetSingleton().FindChildRaceForAdultAncestry(
+                                targetSpaceDonorRace, targetSex, seed)) {
+                        targetSpaceDonorRace = childSibling;
+                    }
+                }
                 const CanonicalTriAsset* donorTargetSpace = GetOrBuildCanonicalTriAssetLocked(
-                    donor->unwrappedDonorRace, targetSex, targetTopology);
+                    targetSpaceDonorRace, targetSex, targetTopology);
                 if (donorTargetSpace &&
                     donorTargetSpace->chargenTri == ctx->canonical.chargenTri &&
                     donorTargetSpace->rig) {
@@ -1020,12 +1032,13 @@ namespace MORWHA::Engine {
         };
         const std::vector<float> anchorVerts = SynthesizeSanitizedAnchorVertices(
             targetGeom, morphAllowRace, targetSex, faceRelated, secondRaceForNoseEyes,
-            allowedNose, allowedEyes, individualAnchor);
+            allowedNose, allowedEyes, individualAnchor, effectiveJuvenile);
 
         Core::MeshProjectionRequest projReq{};
         projReq.targetRig = ctx->targetRig.get();
         projReq.targetSex = targetSex;
         projReq.isOneDonorRelative = isOneDonorRelative;
+        projReq.isJuvenileTarget = effectiveJuvenile;
         projReq.donorA = bufA.input.valid ? &bufA.input : nullptr;
         projReq.donorB = (!isOneDonorRelative && bufB.input.valid) ? &bufB.input : nullptr;
         projReq.clusterDominanceA = dominanceA;
@@ -1079,7 +1092,8 @@ namespace MORWHA::Engine {
         const RE::TESRace* secondRaceForNoseEyes,
         const std::vector<std::int32_t>& allowedNose,
         const std::vector<std::int32_t>& allowedEyes,
-        const Foundation::FaceMorphVector& individualAnchor) {
+        const Foundation::FaceMorphVector& individualAnchor,
+        bool isJuvenileTarget) {
         if (!geom.chargenTri || !geom.rig) {
             return {};
         }
@@ -1100,7 +1114,8 @@ namespace MORWHA::Engine {
         clampSlotToAllowed(sanitizedAnchor.parts[0], allowedNose);
         clampSlotToAllowed(sanitizedAnchor.parts[2], allowedEyes);
         clampSlotToAllowed(sanitizedAnchor.parts[3], allowedMouth);
-        Core::SanitizeHeadMorphClearance(geom.rig, sanitizedAnchor, allowedEyes, allowedMouth);
+        Core::SanitizeHeadMorphClearance(
+            geom.rig, sanitizedAnchor, allowedEyes, allowedMouth, isJuvenileTarget);
         return Core::BuildMorphedVerticesFromTri(geom.rig, geom.chargenTri, sanitizedAnchor);
     }
 
@@ -1110,11 +1125,14 @@ namespace MORWHA::Engine {
         Foundation::TopologyPool targetTopology,
         Foundation::FaceMorphVector& faceMorphs,
         std::span<const std::int32_t> allowedEyesPresets,
-        std::span<const std::int32_t> allowedMouthPresets) {
+        std::span<const std::int32_t> allowedMouthPresets,
+        bool isJuvenileTarget) {
         if (!targetRace) {
             return;
         }
-        RE::TESRace* unwrapped = UnwrapToPlayableSynthesisRace(targetRace, targetSex);
+        const bool effectiveJuvenile = isJuvenileTarget || IsEffectiveChildRace(targetRace);
+        RE::TESRace* unwrapped =
+            UnwrapToPlayableSynthesisRace(targetRace, targetSex, effectiveJuvenile);
         if (!unwrapped) {
             unwrapped = targetRace;
         }
@@ -1125,7 +1143,7 @@ namespace MORWHA::Engine {
             return;
         }
         Core::SanitizeHeadMorphClearance(
-            canon->rig, faceMorphs, allowedEyesPresets, allowedMouthPresets);
+            canon->rig, faceMorphs, allowedEyesPresets, allowedMouthPresets, effectiveJuvenile);
     }
 
     std::vector<float> TriProjectorCache::ComputeSpecCrossRaceEarDeltas(
@@ -1137,13 +1155,21 @@ namespace MORWHA::Engine {
         if (!targetRace || !secondaryRace || targetRace == secondaryRace) {
             return {};
         }
-        RE::TESRace* unwrappedTarget = UnwrapToPlayableSynthesisRace(targetRace, sex);
+        RE::TESRace* unwrappedTarget =
+            UnwrapToPlayableSynthesisRace(targetRace, sex, IsEffectiveChildRace(targetRace));
         if (!unwrappedTarget) {
             unwrappedTarget = targetRace;
         }
-        RE::TESRace* unwrappedSecondary = UnwrapToPlayableSynthesisRace(secondaryRace, sex);
+        RE::TESRace* unwrappedSecondary =
+            UnwrapToPlayableSynthesisRace(secondaryRace, sex, IsEffectiveChildRace(secondaryRace));
         if (!unwrappedSecondary) {
             unwrappedSecondary = secondaryRace;
+        }
+        if (IsEffectiveChildRace(unwrappedTarget) && !IsEffectiveChildRace(unwrappedSecondary)) {
+            if (auto* childSec = ChildRaceCatalog::GetSingleton().FindChildRaceForAdultAncestry(
+                    unwrappedSecondary, sex, seed)) {
+                unwrappedSecondary = childSec;
+            }
         }
         if (unwrappedTarget == unwrappedSecondary) {
             return {};

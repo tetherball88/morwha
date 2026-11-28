@@ -6,13 +6,13 @@ Complete reference for the in-game Skyrim Special Edition / Anniversary Edition 
 
 ## 1. Overview & Entry Points
 
-- **Command Name**: `morwha_spawn`
-- **Short Alias**: `mspawn` *(all examples below use `mspawn`; `morwha_spawn` is interchangeable)*
+- **Adult Spawn & Admin Command**: `morwha_spawn` (short alias **`mspawn`**)
+- **Young Child Spawn Command**: `morwha_kid` (short alias **`mkid`**) — mirrors `mspawn` (`0-donor`, `rel`, `child`/`offspring`, `<RaceARaceB>` 3M+3F 6-child batch, `status`, `help`) pinned to `AgeBracket::Child` (`RACE_DATA::Flag::kChild`). `mspawn reroll`, `mspawn list`, and `mspawn diag` work seamlessly on both adult and young-child MORWHA mortals.
 - **Case Sensitivity**: Case-insensitive across all subcommands, sex/race/boolean tokens, and hex FormIDs.
-- **Argument Limit**: Skyrim's `SCRIPT_FUNCTION` binding accepts up to **4 string arguments** (`arg1`–`arg4`). Enclose multi-word names in quotes (`"Bjorn Iron-Jaw"` or `'Bjorn Iron-Jaw'`) so they count as a single argument.
+- **Argument Limit**: Skyrim's `SCRIPT_FUNCTION` binding accepts up to **6 string arguments** (`arg1`–`arg6`). Enclose multi-word names in quotes (`"Bjorn Iron-Jaw"` or `'Bjorn Iron-Jaw'`) so they count as a single argument.
 - **Session Availability**:
-  - **Available anytime (including Main Menu)**: `status`, `list`, `diag`, `set`, `reload`, `gc`, `help` / `?`.
-  - **Requires an active loaded game session** (`PlayerCharacter` loaded in a cell): 0-donor spawn (`mspawn` / `spawn`), `rel`, `child`, and `reroll`.
+  - **Available anytime (including Main Menu)**: `status`, `list`, `diag`, `set`, `reload`, `gc`, `help` / `?` (and `mkid status` / `mkid help`).
+  - **Requires an active loaded game session** (`PlayerCharacter` loaded in a cell): 0-donor spawn (`mspawn` / `mkid`), `rel`, `child`, `<RaceARaceB>`, and `reroll`.
 
 ---
 
@@ -75,11 +75,12 @@ Matches any loaded playable `TESRace` EditorID:
 *(Note: Vampire subraces such as `NordRaceVampire` are unwrapped to their base playable FaceGen race automatically during synthesis.)*
 
 ### 3.5 Age Bracket Tokens (`<age>`)
-Optional on `mspawn` (`spawn`), `rel`, `child`, and `reroll` (resolves both skin complexion & age-appropriate sex-matched voice):
+Optional on `mspawn` (`spawn`), `rel`, `child`, and `reroll` (resolves both skin complexion & age-appropriate sex-matched voice; `Auto` when omitted on `mspawn` stays strictly adult):
 - **Young Adult (~18–25)**: `young`, `youngadult`, `young_adult`
 - **Mature (~26–39)**: `mature`, `adult`
 - **Middle-Aged (~40–54)**: `middle`, `middleaged`, `middle_aged`
 - **Elder (55+)**: `elder`, `old`
+- **Young Child (`kChild`)**: `child` *(as trailing age token on `reroll` / `spawn`)*, `kid`, `youngchild`, `young_child` *(or use the dedicated `mkid` command directly)*
 
 ### 3.6 Boolean Tokens (`<bool>`)
 Used by `mspawn set`:

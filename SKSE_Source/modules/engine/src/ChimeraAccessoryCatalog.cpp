@@ -1,5 +1,6 @@
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/FormRefResolver.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
@@ -25,6 +26,7 @@ namespace MORWHA::Engine {
         constexpr std::uint32_t kNakedTailArgonianFormId = 0x069CE2u;
         constexpr std::uint32_t kHeadPartsAllRacesMinusBeastFormId = 0x0A803Fu;
         constexpr std::uint32_t kNordRaceFormId = 0x013746u;
+        constexpr std::uint32_t kNordRaceChildFormId = 0x02C65Bu;
         constexpr std::uint32_t kRaceMenuHornHeadPartType = 32u;
 
         [[nodiscard]] std::string NormalizeLowerVfsMeshKey(const char* rawPath) {
@@ -292,9 +294,13 @@ namespace MORWHA::Engine {
         if (part->validRaces) {
             if (!part->validRaces->HasForm(race) &&
                 !(race->morphRace && part->validRaces->HasForm(race->morphRace))) {
-                // Multi-race humanoid accessory headParts (e.g. NK_HornSlider) can be cloned onto Khajiit via humanoidValidRacesList_.
-                if (!(ResolveRaceGroup(race) == Core::RaceGroup::Khajiit &&
-                      part->validRaces->forms.size() >= 4u)) {
+                const auto grp = ResolveRaceGroup(race);
+                const bool canCloneOntoTarget =
+                    (grp == Core::RaceGroup::Khajiit && part->validRaces->forms.size() >= 4u) ||
+                    (IsEffectiveChildRace(race) &&
+                     (grp == Core::RaceGroup::Humanoid || grp == Core::RaceGroup::Khajiit) &&
+                     !part->validRaces->forms.empty());
+                if (!canCloneOntoTarget) {
                     return false;
                 }
             }
@@ -342,6 +348,7 @@ namespace MORWHA::Engine {
         humanoidRaces_.clear();
         humanoidValidRacesList_ = nullptr;
         canonicalHumanMouthSignatures_.clear();
+        canonicalChildMouthModels_.clear();
         clonedTailKhajiit_ = nullptr;
         clonedTailArgonian_ = nullptr;
         sharpMouthTxst_ = nullptr;
@@ -360,6 +367,8 @@ namespace MORWHA::Engine {
         runtimeClonedEarSet_.clear();
         runtimeRaceCompatHeadPartCache_.clear();
         runtimeAccessoryHeadPartCloneSet_.clear();
+        runtimeChildEyeCache_.clear();
+        runtimeChildEyeSet_.clear();
         runtimeSkinCache_.clear();
         runtimeChimeraSkinSet_.clear();
         {
@@ -377,7 +386,7 @@ namespace MORWHA::Engine {
 
         std::vector<RE::TESRace*> beastPlayableRaces;
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
-            if (!race || race->IsChildRace()) {
+            if (!race || IsEffectiveChildRace(race)) {
                 continue;
             }
             const auto grp = ResolveRaceGroup(race);
@@ -421,6 +430,18 @@ namespace MORWHA::Engine {
                     validList->forms.push_back(race);
                 }
             }
+            for (auto* childRace : ChildRaceCatalog::GetSingleton().GetAllChildRaces()) {
+                if (!childRace) {
+                    continue;
+                }
+                const bool present = std::ranges::any_of(
+                    validList->forms, [childRace](const RE::TESForm* existing) {
+                        return existing == childRace;
+                    });
+                if (!present) {
+                    validList->forms.push_back(childRace);
+                }
+            }
             validList->SetFormEditorID("MORWHA_ValidRaces_Humanoid");
             validList->InitItem();
             humanoidValidRacesList_ = validList;
@@ -434,8 +455,42 @@ namespace MORWHA::Engine {
             CloneRuntimeArmaForHumanoids(vanillaKhajiitTail, "MORWHA_ARMA_TailKhajiit");
         clonedTailArgonian_ =
             CloneRuntimeArmaForHumanoids(vanillaArgonianTail, "MORWHA_ARMA_TailArgonian");
+        {
+            const auto tailChildRaces = ChildRaceCatalog::GetSingleton().GetTailCapableChildRaces();
+            AppendUniqueRaces(clonedTailKhajiit_, tailChildRaces);
+            AppendUniqueRaces(clonedTailArgonian_, tailChildRaces);
+        }
 
         sharpMouthTxst_ = BuildMouthTextureSetIfPresent("Sharp", "MORWHA_Txst_MouthSharp");
+
+        if (auto* nordChildRace =
+                dataHandler->LookupForm<RE::TESRace>(kNordRaceChildFormId, "Skyrim.esm")) {
+            auto recordChildMouthModel = [&](const RE::BGSHeadPart* hp) {
+                if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kMisc ||
+                    !hp->extraParts.empty()) {
+                    return;
+                }
+                std::string modelKey = NormalizeLowerVfsMeshKey(hp->model.c_str());
+                if (!modelKey.empty() &&
+                    std::ranges::find(canonicalChildMouthModels_, modelKey) ==
+                        canonicalChildMouthModels_.end()) {
+                    canonicalChildMouthModels_.push_back(std::move(modelKey));
+                }
+            };
+            const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+            for (const auto sex : { Foundation::Sex::Male, Foundation::Sex::Female }) {
+                const auto reSex =
+                    (sex == Foundation::Sex::Female) ? RE::SEXES::kFemale : RE::SEXES::kMale;
+                recordChildMouthModel(
+                    nordChildRace->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kMisc, reSex));
+                if (indexer.IsBuilt()) {
+                    if (const auto* vPool = indexer.GetPool(
+                            nordChildRace, sex, Foundation::TopologyPool::Vanilla)) {
+                        recordChildMouthModel(vPool->primaryMouth);
+                    }
+                }
+            }
+        }
 
         if (auto* nordRace = dataHandler->LookupForm<RE::TESRace>(kNordRaceFormId, "Skyrim.esm")) {
             auto recordMouthSig = [&](const RE::BGSHeadPart* hp) {
@@ -620,8 +675,7 @@ namespace MORWHA::Engine {
         const RE::BGSHeadPart* mouthPart) const {
         if (!mouthPart ||
             mouthPart->type.get() != RE::BGSHeadPart::HeadPartType::kMisc ||
-            !mouthPart->extraParts.empty() ||
-            canonicalHumanMouthSignatures_.empty()) {
+            !mouthPart->extraParts.empty()) {
             return false;
         }
         const CanonicalMouthSignature sig{
@@ -629,15 +683,23 @@ namespace MORWHA::Engine {
             .chargenTriVfs = NormalizeLowerVfsMeshKey(
                 mouthPart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str())
         };
-        return !sig.modelVfs.empty() && !sig.chargenTriVfs.empty() &&
-               std::ranges::find(canonicalHumanMouthSignatures_, sig) !=
-                   canonicalHumanMouthSignatures_.end();
+        if (sig.modelVfs.empty()) {
+            return false;
+        }
+        if (!sig.chargenTriVfs.empty() &&
+            std::ranges::find(canonicalHumanMouthSignatures_, sig) !=
+                canonicalHumanMouthSignatures_.end()) {
+            return true;
+        }
+        return std::ranges::find(canonicalChildMouthModels_, sig.modelVfs) !=
+               canonicalChildMouthModels_.end();
     }
 
     bool ChimeraAccessoryCatalog::RaceUsesCanonicalHumanMouth(
         const RE::TESRace* race,
         Foundation::Sex sex) const {
-        if (!race || canonicalHumanMouthSignatures_.empty()) {
+        if (!race ||
+            (canonicalHumanMouthSignatures_.empty() && canonicalChildMouthModels_.empty())) {
             return false;
         }
         const auto& indexer = HeadPartPoolIndexer::GetSingleton();
@@ -733,7 +795,7 @@ namespace MORWHA::Engine {
         Foundation::Sex sex,
         Foundation::Seed64 seed) const {
         const std::uint8_t lBit = DomainLineageBit(lineage);
-        if (lBit == 0u || !race || !RaceUsesCanonicalHumanMouth(race, sex)) {
+        if (lBit == 0u || !race || IsEffectiveChildRace(race) || !RaceUsesCanonicalHumanMouth(race, sex)) {
             return nullptr;
         }
         std::vector<RE::BGSHeadPart*> filtered;
@@ -817,16 +879,161 @@ namespace MORWHA::Engine {
                runtimeAccessoryHeadPartCloneSet_.end();
     }
 
+    bool ChimeraAccessoryCatalog::IsRuntimeChildEyePart(
+        const RE::BGSHeadPart* part) const noexcept {
+        if (!part || runtimeChildEyeSet_.empty()) {
+            return false;
+        }
+        return std::ranges::find(runtimeChildEyeSet_, part) != runtimeChildEyeSet_.end();
+    }
+
+    void ChimeraAccessoryCatalog::RegisterLiveTailCapableChildRace(RE::TESRace* childRace) {
+        if (!childRace || !IsEffectiveChildRace(childRace)) {
+            return;
+        }
+        const std::vector<RE::TESRace*> single{ childRace };
+        AppendUniqueRaces(clonedTailKhajiit_, single);
+        AppendUniqueRaces(clonedTailArgonian_, single);
+    }
+
+    RE::BGSHeadPart* ChimeraAccessoryCatalog::GetOrCreateChildEyeClone(
+        RE::BGSHeadPart* canonicalChildEye,
+        const RE::BGSHeadPart* donorEyeSource) {
+        if (!canonicalChildEye || !donorEyeSource || canonicalChildEye == donorEyeSource) {
+            return canonicalChildEye;
+        }
+        if (!HeadPartPoolIndexer::HaveCompatibleEyeUvLayout(canonicalChildEye, donorEyeSource)) {
+            return canonicalChildEye;
+        }
+
+        const std::uint64_t cacheKey =
+            (static_cast<std::uint64_t>(canonicalChildEye->GetFormID()) << 32u) |
+            static_cast<std::uint64_t>(donorEyeSource->GetFormID());
+        if (const auto it = runtimeChildEyeCache_.find(cacheKey);
+            it != runtimeChildEyeCache_.end()) {
+            return it->second;
+        }
+
+        RE::BGSTextureSet* eyeTxst = donorEyeSource->textureSet;
+        if (!eyeTxst) {
+            std::string diffuseRel;
+            if (donorEyeSource->model.c_str() && donorEyeSource->model.c_str()[0] != '\0') {
+                std::vector<std::uint8_t> nifBytes;
+                if (ReadVfsFileBytes(BuildMeshVfsPath(donorEyeSource->model.c_str()), nifBytes)) {
+                    Core::ExtractedHeadScene eyeScene{};
+                    if (Core::ParseHeadSceneNif(nifBytes, eyeScene) &&
+                        !eyeScene.eyeDiffuseTexturePath.empty()) {
+                        diffuseRel = eyeScene.eyeDiffuseTexturePath;
+                    }
+                }
+            }
+            if (diffuseRel.empty()) {
+                return canonicalChildEye;
+            }
+            eyeTxst = RE::IFormFactory::Create<RE::BGSTextureSet>();
+            if (!eyeTxst) {
+                return canonicalChildEye;
+            }
+            eyeTxst->flags = RE::BGSTextureSet::Flag::kNone;
+            if (canonicalChildEye->textureSet) {
+                for (std::uint32_t s = 0u; s < RE::BSTextureSet::Textures::kTotal; ++s) {
+                    const auto slot = static_cast<RE::BSTextureSet::Texture>(s);
+                    if (const char* p = canonicalChildEye->textureSet->GetTexturePath(slot);
+                        p && p[0] != '\0') {
+                        eyeTxst->textures[slot].textureName = p;
+                    }
+                }
+            }
+            std::string cleanDiff = diffuseRel;
+            for (char& ch : cleanDiff) {
+                if (ch == '/') ch = '\\';
+            }
+            std::string lowDiff = cleanDiff;
+            for (char& ch : lowDiff) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (lowDiff.starts_with("data\\")) {
+                cleanDiff.erase(0u, 5u);
+                lowDiff.erase(0u, 5u);
+            }
+            if (lowDiff.starts_with("textures\\")) {
+                cleanDiff.erase(0u, 9u);
+            }
+            eyeTxst->textures[RE::BSTextureSet::Texture::kDiffuse].textureName = cleanDiff.c_str();
+            const std::string txEdid =
+                std::format("MORWHA_TxChildEye_{:08X}", donorEyeSource->GetFormID());
+            eyeTxst->SetFormEditorID(txEdid.c_str());
+            eyeTxst->InitItem();
+        }
+
+        auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();
+        if (!clone) {
+            return canonicalChildEye;
+        }
+        clone->formFlags = canonicalChildEye->formFlags & ~RE::BGSHeadPart::RecordFlags::kNonPlayable;
+        clone->SetFullName(donorEyeSource->GetFullName());
+        CopyModelTextureSwap(*clone, *canonicalChildEye);
+        clone->flags = canonicalChildEye->flags;
+        clone->type = canonicalChildEye->type;
+        clone->textureSet = eyeTxst;
+        clone->color = canonicalChildEye->color;
+        clone->validRaces = humanoidValidRacesList_
+            ? humanoidValidRacesList_
+            : canonicalChildEye->validRaces;
+        for (std::size_t i = 0u; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
+            clone->morphs[i] = canonicalChildEye->morphs[i];
+        }
+        for (auto* extra : canonicalChildEye->extraParts) {
+            if (extra) {
+                clone->extraParts.push_back(extra);
+            }
+        }
+
+        const std::string edid = std::format(
+            "MORWHA_ChildEye_{:08X}_{:08X}",
+            canonicalChildEye->GetFormID(),
+            donorEyeSource->GetFormID());
+        clone->SetFormEditorID(edid.c_str());
+        clone->InitItem();
+
+        runtimeChildEyeCache_.emplace(cacheKey, clone);
+        runtimeChildEyeSet_.push_back(clone);
+        return clone;
+    }
+
     RE::BGSHeadPart* ChimeraAccessoryCatalog::ResolveRaceCompatibleAccessoryHeadPart(
         RE::BGSHeadPart* part,
         const RE::TESRace* resolvedRace) {
-        if (!part || !resolvedRace || !humanoidValidRacesList_ || !part->validRaces ||
-            part->validRaces->HasForm(resolvedRace)) {
+        if (!part || !resolvedRace || !humanoidValidRacesList_) {
+            return part;
+        }
+
+        const bool isChild = IsEffectiveChildRace(resolvedRace);
+        const auto partType = part->type.get();
+        const bool isEarOrHornAccessory =
+            partType != RE::BGSHeadPart::HeadPartType::kFace &&
+            partType != RE::BGSHeadPart::HeadPartType::kEyes &&
+            partType != RE::BGSHeadPart::HeadPartType::kMisc;
+        bool hasAnyTriMorphs = false;
+        if (isChild && isEarOrHornAccessory) {
+            for (const auto& m : part->morphs) {
+                if (m.model.c_str() && m.model.c_str()[0] != '\0') {
+                    hasAnyTriMorphs = true;
+                    break;
+                }
+            }
+        }
+
+        const bool alreadyValidForRace =
+            (part->validRaces == nullptr) || part->validRaces->HasForm(resolvedRace);
+        if (alreadyValidForRace && !hasAnyTriMorphs) {
             return part;
         }
 
         const RE::FormID srcId = part->GetFormID();
-        if (const auto it = runtimeRaceCompatHeadPartCache_.find(srcId);
+        const std::uint64_t cacheKey =
+            (static_cast<std::uint64_t>(srcId) << 1u) | (isChild ? 1ull : 0ull);
+        if (const auto it = runtimeRaceCompatHeadPartCache_.find(cacheKey);
             it != runtimeRaceCompatHeadPartCache_.end()) {
             return it->second;
         }
@@ -844,8 +1051,10 @@ namespace MORWHA::Engine {
         clone->textureSet = part->textureSet;
         clone->color = part->color;
         clone->validRaces = humanoidValidRacesList_;
-        for (std::size_t i = 0; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
-            clone->morphs[i] = part->morphs[i];
+        if (!isChild || !isEarOrHornAccessory) {
+            for (std::size_t i = 0; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
+                clone->morphs[i] = part->morphs[i];
+            }
         }
         for (auto* extra : part->extraParts) {
             if (extra) {
@@ -853,7 +1062,9 @@ namespace MORWHA::Engine {
             }
         }
 
-        const std::string edid = std::format("MORWHA_AccCompat_{:08X}", srcId);
+        const std::string edid = isChild
+            ? std::format("MORWHA_AccChild_{:08X}", srcId)
+            : std::format("MORWHA_AccCompat_{:08X}", srcId);
         clone->SetFormEditorID(edid.c_str());
         clone->InitItem();
 
@@ -863,7 +1074,7 @@ namespace MORWHA::Engine {
         if (IsCatalogedEarHeadPart(part)) {
             runtimeClonedEarSet_.push_back(clone);
         }
-        runtimeRaceCompatHeadPartCache_.emplace(srcId, clone);
+        runtimeRaceCompatHeadPartCache_.emplace(cacheKey, clone);
         runtimeAccessoryHeadPartCloneSet_.push_back(clone);
         return clone;
     }
@@ -1045,7 +1256,7 @@ namespace MORWHA::Engine {
         clone->type = baseMouth->type;
         clone->textureSet = txst;
         clone->color = baseMouth->color;
-        clone->validRaces = baseMouth->validRaces;
+        clone->validRaces = baseMouth->validRaces ? baseMouth->validRaces : humanoidValidRacesList_;
         for (std::size_t i = 0; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
             clone->morphs[i] = baseMouth->morphs[i];
         }
@@ -1101,10 +1312,13 @@ namespace MORWHA::Engine {
         customSkin->armorRating = effectiveBaseSkin->armorRating;
         customSkin->bipedModelData = effectiveBaseSkin->bipedModelData;
         customSkin->bipedModelData.armorType = RE::BIPED_MODEL::ArmorType::kClothing;
+        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
         for (auto* a : effectiveBaseSkin->armorAddons) {
             // Strip dormant kTail addons inherited from vanilla SkinNaked / RSV skins
-            // so only the chimera's intended cloned tail ARMA owns Slot 40.
-            if (a && !a->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kTail)) {
+            // so only the chimera's intended cloned tail ARMA owns Slot 40, and never
+            // copy Slot 52 genital addons onto child skins.
+            if (a && !a->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kTail) &&
+                !(isChildSkin && a->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary))) {
                 customSkin->armorAddons.push_back(a);
                 if (a->IsValidRace(resolvedRace)) {
                     using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
@@ -1113,11 +1327,20 @@ namespace MORWHA::Engine {
                              Slot::kHands,
                              Slot::kFeet,
                              Slot::kModPelvisSecondary }) {
+                        if (isChildSkin && reqSlot == Slot::kModPelvisSecondary) {
+                            continue;
+                        }
                         if (a->HasPartOf(reqSlot)) {
                             customSkin->AddSlotToMask(reqSlot);
                         }
                     }
                 }
+            }
+        }
+        if (isChildSkin) {
+            if (auto* tngIgnoredKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Ignored");
+                tngIgnoredKw && !customSkin->HasKeyword(tngIgnoredKw)) {
+                customSkin->AddKeyword(tngIgnoredKw);
             }
         }
         customSkin->armorAddons.push_back(tailArma);

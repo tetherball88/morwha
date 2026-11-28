@@ -3,6 +3,7 @@
 #include "morwha/app/MortalOverridesApplier.h"
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/AgeProfileResolver.h"
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 #include "morwha/engine/ChimeraEngineSupport.h"
 #include "morwha/engine/DonorPhenotypeExtractor.h"
@@ -305,6 +306,20 @@ namespace MORWHA::App {
             });
         }
 
+        void ReportMissingChildRaceAndAbort(
+            Core::MissingChildRaceReason reason,
+            std::string_view callerLabel) {
+            const std::string msg =
+                Engine::ChildRaceCatalog::FormatMissingChildPackMessage(reason);
+            const std::string effectiveMsg = msg.empty()
+                ? "MORWHA Kid: Failed to resolve an installed mortal child race for requested ancestry."
+                : msg;
+            MORWHA_LOG_WARN("{}: {}", callerLabel, effectiveMsg);
+            if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                console->Print("%s", effectiveMsg.c_str());
+            }
+        }
+
         [[nodiscard]] std::optional<Foundation::RgbColor> ResolveSpecEarHairTint(
             const State::DynamicNpcSpec& spec) noexcept {
             return Core::ResolveChimeraEarHairTint(
@@ -354,6 +369,7 @@ namespace MORWHA::App {
         dpf.InitializeAtDataLoaded();
         Engine::Mortal3dSyncService::GetSingleton().RegisterEventSink();
         Engine::HeadPartPoolIndexer::GetSingleton().BuildIndex(dpf.IsSmpLoaded());
+        Engine::ChildRaceCatalog::GetSingleton().InitializeAtDataLoaded();
         Engine::ChimeraAccessoryCatalog::GetSingleton().InitializeAtDataLoaded();
         Engine::MortalHeritageKeywordService::GetSingleton().InitializeAtDataLoaded();
         Engine::HybridSkinService::GetSingleton().InitializeAtDataLoaded(GetSettings());
@@ -695,29 +711,46 @@ namespace MORWHA::App {
         }
 
         const auto settings = GetSettings();
+        const bool wantChild = (request.ageBracket == Foundation::AgeBracket::Child);
         std::optional<State::DynamicNpcSpec> specOpt;
         RE::TESRace* targetRace = nullptr;
         Foundation::FormRawId donorARefId{};
         Foundation::FormRawId donorBRefId{};
 
         if (request.donorMode == Foundation::DonorMode::ZeroDonorProcedural) {
-            const std::string prefix = SanitizeSlotKeyPrefix(request.slotKeyPrefix, "test_mortal");
-            std::string slotKey;
-            Foundation::Seed64 seed{};
-            (void)ReserveSlotKeyAndSeed(prefix, request.seed, slotKey, seed);
-
+            const Foundation::Seed64 seed = request.seed.IsNull() ? NextSeed() : request.seed;
             const Foundation::Sex targetSex = ResolveTargetSex(request.sexInt, seed, /*allowRandom=*/true);
-            targetRace = ResolveTargetRace(
-                request.raceOverride ? request.raceOverride : request.anchor->GetRace(), targetSex);
-            if (!targetRace) {
-                MORWHA_LOG_ERROR("SpawnMortal(ZeroDonor): Failed to resolve any playable FaceGen race");
-                return empty;
+            if (wantChild) {
+                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
+                    request.raceOverride ? request.raceOverride : request.anchor->GetRace(),
+                    targetSex,
+                    seed,
+                    &missingReason);
+                if (!targetRace) {
+                    ReportMissingChildRaceAndAbort(missingReason, "SpawnMortal(ZeroDonor/Child)");
+                    return empty;
+                }
+            } else {
+                targetRace = ResolveTargetRace(
+                    request.raceOverride ? request.raceOverride : request.anchor->GetRace(), targetSex);
+                if (!targetRace) {
+                    MORWHA_LOG_ERROR("SpawnMortal(ZeroDonor): Failed to resolve any playable FaceGen race");
+                    return empty;
+                }
             }
 
-            const std::string resolvedName =
-                request.displayName.empty() ? "Test Mortal" : request.displayName;
+            const std::string prefix = SanitizeSlotKeyPrefix(
+                request.slotKeyPrefix, wantChild ? "child_mortal" : "test_mortal");
+            std::string slotKey;
+            Foundation::Seed64 reservedSeed{};
+            (void)ReserveSlotKeyAndSeed(prefix, seed, slotKey, reservedSeed);
+
+            const std::string resolvedName = !request.displayName.empty()
+                ? request.displayName
+                : (wantChild ? "Child Mortal" : "Test Mortal");
             specOpt = Engine::BuildZeroDonorSpec(
-                slotKey, resolvedName, targetRace, targetSex, seed, settings, request.ageBracket);
+                slotKey, resolvedName, targetRace, targetSex, reservedSeed, settings, request.ageBracket);
         } else if (request.donorMode == Foundation::DonorMode::OneDonorRelative) {
             if (!request.donorA) {
                 MORWHA_LOG_ERROR("SpawnMortal(OneDonor): donorA is null");
@@ -731,35 +764,51 @@ namespace MORWHA::App {
                 return empty;
             }
 
-            const std::string prefix = SanitizeSlotKeyPrefix(request.slotKeyPrefix, "relative_mortal");
-            std::string slotKey;
-            Foundation::Seed64 seed{};
-            (void)ReserveSlotKeyAndSeed(prefix, request.seed, slotKey, seed);
-
+            const Foundation::Seed64 seed = request.seed.IsNull() ? NextSeed() : request.seed;
             const Foundation::Sex targetSex = ResolveTargetSex(request.sexInt, seed, /*allowRandom=*/true);
-            targetRace = request.raceOverride
-                             ? UnwrapMortalSynthesisRace(request.raceOverride, targetSex)
-                             : nullptr;
-            if (!targetRace) {
-                targetRace = UnwrapMortalSynthesisRace(donorOpt->race, targetSex);
-            }
-            if (!targetRace) {
-                targetRace = ResolveTargetRace(nullptr, targetSex);
-            }
-            if (!targetRace) {
-                MORWHA_LOG_ERROR("SpawnMortal(OneDonor): Failed to resolve any playable FaceGen race");
-                return empty;
+            if (wantChild) {
+                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
+                    request.raceOverride ? request.raceOverride : donorOpt->race,
+                    targetSex,
+                    seed,
+                    &missingReason);
+                if (!targetRace) {
+                    ReportMissingChildRaceAndAbort(missingReason, "SpawnMortal(OneDonor/Child)");
+                    return empty;
+                }
+            } else {
+                targetRace = request.raceOverride
+                                 ? UnwrapMortalSynthesisRace(request.raceOverride, targetSex)
+                                 : nullptr;
+                if (!targetRace) {
+                    targetRace = UnwrapMortalSynthesisRace(donorOpt->race, targetSex);
+                }
+                if (!targetRace) {
+                    targetRace = ResolveTargetRace(nullptr, targetSex);
+                }
+                if (!targetRace) {
+                    MORWHA_LOG_ERROR("SpawnMortal(OneDonor): Failed to resolve any playable FaceGen race");
+                    return empty;
+                }
             }
 
-            const std::string resolvedName =
-                request.displayName.empty() ? "Relative Mortal" : request.displayName;
+            const std::string prefix = SanitizeSlotKeyPrefix(
+                request.slotKeyPrefix, wantChild ? "child_relative" : "relative_mortal");
+            std::string slotKey;
+            Foundation::Seed64 reservedSeed{};
+            (void)ReserveSlotKeyAndSeed(prefix, seed, slotKey, reservedSeed);
+
+            const std::string resolvedName = !request.displayName.empty()
+                ? request.displayName
+                : (wantChild ? "Relative Child" : "Relative Mortal");
             specOpt = Engine::BuildOneDonorRelativeSpec(
                 slotKey,
                 resolvedName,
                 *donorOpt,
                 targetRace,
                 targetSex,
-                seed,
+                reservedSeed,
                 settings,
                 request.ageBracket);
             if (specOpt) {
@@ -798,29 +847,55 @@ namespace MORWHA::App {
                 return empty;
             }
 
-            const std::string prefix = SanitizeSlotKeyPrefix(request.slotKeyPrefix, "offspring_mortal");
-            std::string slotKey;
-            Foundation::Seed64 seed{};
-            (void)ReserveSlotKeyAndSeed(prefix, request.seed, slotKey, seed);
-
+            const Foundation::Seed64 seed = request.seed.IsNull() ? NextSeed() : request.seed;
             const Foundation::Sex targetSex = ResolveTargetSex(request.sexInt, seed, /*allowRandom=*/true);
             Core::InheritedParentSlot forcedRaceParent{};
-            AssignTwoDonorTargetRace(
-                request.raceOverride,
-                *donorAOpt,
-                *donorBOpt,
-                targetSex,
-                seed,
-                settings,
-                targetRace,
-                forcedRaceParent);
-            if (!targetRace) {
-                MORWHA_LOG_ERROR("SpawnMortal(TwoDonor): Failed to resolve any playable FaceGen race");
-                return empty;
+            if (wantChild) {
+                const auto chimeraPlan = Core::ResolveChimeraPlan(
+                    donorAOpt->phenotype.raceGroup,
+                    donorBOpt->phenotype.raceGroup,
+                    settings.beastChimeraTier,
+                    Engine::QueryActiveChimeraTierAvailability(settings, targetSex, /*isJuvenileTarget=*/true),
+                    seed);
+                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveTwoDonorChildRace(
+                    donorAOpt->race,
+                    donorBOpt->race,
+                    request.raceOverride,
+                    chimeraPlan.effectiveTier,
+                    targetSex,
+                    seed,
+                    forcedRaceParent,
+                    &missingReason);
+                if (!targetRace) {
+                    ReportMissingChildRaceAndAbort(missingReason, "SpawnMortal(TwoDonor/Child)");
+                    return empty;
+                }
+            } else {
+                AssignTwoDonorTargetRace(
+                    request.raceOverride,
+                    *donorAOpt,
+                    *donorBOpt,
+                    targetSex,
+                    seed,
+                    settings,
+                    targetRace,
+                    forcedRaceParent);
+                if (!targetRace) {
+                    MORWHA_LOG_ERROR("SpawnMortal(TwoDonor): Failed to resolve any playable FaceGen race");
+                    return empty;
+                }
             }
 
-            const std::string resolvedName =
-                request.displayName.empty() ? "Offspring Mortal" : request.displayName;
+            const std::string prefix = SanitizeSlotKeyPrefix(
+                request.slotKeyPrefix, wantChild ? "child_offspring" : "offspring_mortal");
+            std::string slotKey;
+            Foundation::Seed64 reservedSeed{};
+            (void)ReserveSlotKeyAndSeed(prefix, seed, slotKey, reservedSeed);
+
+            const std::string resolvedName = !request.displayName.empty()
+                ? request.displayName
+                : (wantChild ? "Offspring Child" : "Offspring Mortal");
             specOpt = Engine::BuildTwoDonorOffspringSpec(
                 slotKey,
                 resolvedName,
@@ -829,7 +904,7 @@ namespace MORWHA::App {
                 targetRace,
                 forcedRaceParent,
                 targetSex,
-                seed,
+                reservedSeed,
                 settings,
                 request.ageBracket);
             if (specOpt) {
@@ -1118,6 +1193,7 @@ namespace MORWHA::App {
                 ? request.nameOverride
                 : (!existingSpec.displayName.empty() ? existingSpec.displayName : "Morwha Mortal");
 
+        const bool wantChild = (targetAgeBracket == Foundation::AgeBracket::Child);
         Foundation::FormRawId resolvedDonorAId = linkOpt->donorARefId;
         Foundation::FormRawId resolvedDonorBId = linkOpt->donorBRefId;
         std::optional<State::DynamicNpcSpec> newSpecOpt;
@@ -1126,10 +1202,23 @@ namespace MORWHA::App {
         if (existingSpec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) {
             RE::TESRace* requestedRace =
                 request.raceOverride ? request.raceOverride : lockedCurrentRace;
-            targetRace = ResolveTargetRace(requestedRace, targetSex);
-            if (!targetRace) {
-                MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable FaceGen race for '{}'", existingSpec.slotKey);
-                return false;
+            if (wantChild) {
+                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
+                    requestedRace, targetSex, newSeed, &missingReason);
+                if (!targetRace) {
+                    ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(ZeroDonor/Child)");
+                    return false;
+                }
+            } else {
+                if (requestedRace && Engine::IsEffectiveChildRace(requestedRace) && !request.raceOverride) {
+                    requestedRace = nullptr;
+                }
+                targetRace = ResolveTargetRace(requestedRace, targetSex);
+                if (!targetRace) {
+                    MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable FaceGen race for '{}'", existingSpec.slotKey);
+                    return false;
+                }
             }
             newSpecOpt = Engine::BuildZeroDonorSpec(
                 existingSpec.slotKey,
@@ -1152,21 +1241,33 @@ namespace MORWHA::App {
             RE::TESRace* requestedRace = nullptr;
             if (request.raceOverride) {
                 requestedRace = request.raceOverride;
-            } else if (!request.rerollRaceFromDonors) {
+            } else if (!request.rerollRaceFromDonors &&
+                       lockedCurrentRace &&
+                       (Engine::IsEffectiveChildRace(lockedCurrentRace) == wantChild)) {
                 requestedRace = lockedCurrentRace;
             } else {
                 requestedRace = donorAOpt->race;
             }
-            targetRace = requestedRace ? UnwrapMortalSynthesisRace(requestedRace, targetSex) : nullptr;
-            if (!targetRace) {
-                targetRace = UnwrapMortalSynthesisRace(donorAOpt->race, targetSex);
-            }
-            if (!targetRace) {
-                targetRace = ResolveTargetRace(nullptr, targetSex);
-            }
-            if (!targetRace) {
-                MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
-                return false;
+            if (wantChild) {
+                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
+                    requestedRace ? requestedRace : donorAOpt->race, targetSex, newSeed, &missingReason);
+                if (!targetRace) {
+                    ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(OneDonor/Child)");
+                    return false;
+                }
+            } else {
+                targetRace = requestedRace ? UnwrapMortalSynthesisRace(requestedRace, targetSex) : nullptr;
+                if (!targetRace) {
+                    targetRace = UnwrapMortalSynthesisRace(donorAOpt->race, targetSex);
+                }
+                if (!targetRace) {
+                    targetRace = ResolveTargetRace(nullptr, targetSex);
+                }
+                if (!targetRace) {
+                    MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
+                    return false;
+                }
             }
             newSpecOpt = Engine::BuildOneDonorRelativeSpec(
                 existingSpec.slotKey,
@@ -1192,14 +1293,41 @@ namespace MORWHA::App {
                 return false;
             }
             const auto settings = GetSettings();
+            const bool keepLockedRace =
+                !request.rerollRaceFromDonors &&
+                lockedCurrentRace &&
+                (Engine::IsEffectiveChildRace(lockedCurrentRace) == wantChild);
             RE::TESRace* requestedRace =
-                request.raceOverride ? request.raceOverride : (request.rerollRaceFromDonors ? nullptr : lockedCurrentRace);
+                request.raceOverride ? request.raceOverride : (keepLockedRace ? lockedCurrentRace : nullptr);
             Core::InheritedParentSlot forcedRaceParent{};
-            AssignTwoDonorTargetRace(
-                requestedRace, *donorAOpt, *donorBOpt, targetSex, newSeed, settings, targetRace, forcedRaceParent);
-            if (!targetRace) {
-                MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
-                return false;
+            if (wantChild) {
+                const auto chimeraPlan = Core::ResolveChimeraPlan(
+                    donorAOpt->phenotype.raceGroup,
+                    donorBOpt->phenotype.raceGroup,
+                    settings.beastChimeraTier,
+                    Engine::QueryActiveChimeraTierAvailability(settings, targetSex, /*isJuvenileTarget=*/true),
+                    newSeed);
+                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveTwoDonorChildRace(
+                    donorAOpt->race,
+                    donorBOpt->race,
+                    requestedRace,
+                    chimeraPlan.effectiveTier,
+                    targetSex,
+                    newSeed,
+                    forcedRaceParent,
+                    &missingReason);
+                if (!targetRace) {
+                    ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(TwoDonor/Child)");
+                    return false;
+                }
+            } else {
+                AssignTwoDonorTargetRace(
+                    requestedRace, *donorAOpt, *donorBOpt, targetSex, newSeed, settings, targetRace, forcedRaceParent);
+                if (!targetRace) {
+                    MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
+                    return false;
+                }
             }
             newSpecOpt = Engine::BuildTwoDonorOffspringSpec(
                 existingSpec.slotKey,

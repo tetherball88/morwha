@@ -1,4 +1,5 @@
 #include "morwha/bridge_papyrus/ConsoleCommands.h"
+#include "morwha/bridge_papyrus/ConsoleKidCommands.h"
 
 #include "ConsoleRacePairSpawner.h"
 #include "morwha/app/SynthesisCoordinator.h"
@@ -108,6 +109,12 @@ namespace MORWHA::Bridge::Papyrus {
             if (CaseInsensitiveEquals(token, "elder") ||
                 CaseInsensitiveEquals(token, "old")) {
                 outBracket = Foundation::AgeBracket::Elder;
+                return true;
+            }
+            if (CaseInsensitiveEquals(token, "kid") ||
+                CaseInsensitiveEquals(token, "youngchild") ||
+                CaseInsensitiveEquals(token, "young_child")) {
+                outBracket = Foundation::AgeBracket::Child;
                 return true;
             }
             return false;
@@ -237,6 +244,7 @@ namespace MORWHA::Bridge::Papyrus {
             PrintConsoleLine("  mspawn status                               -> Show DPF / FaceGenFixes / registry / chimera status");
             PrintConsoleLine("  mspawn list                                 -> List active spawned mortals in current save");
             PrintConsoleLine("  mspawn diag [actorHex|player]               -> Export self-contained .zip debug bundle");
+            PrintConsoleLine("  mkid [rel|child|<RaceARaceB>|female|male|status|help] -> Spawn young children (run 'mkid help')");
         }
 
         void PrintStatus() {
@@ -845,6 +853,7 @@ namespace MORWHA::Bridge::Papyrus {
         MORWHA_LOG_INFO(
             "Registered console command 'morwha_spawn' ('mspawn') on slot '{}'",
             claimedSlot);
+        (void)RegisterKidConsoleCommand(claimedSlot);
         return true;
     }
 

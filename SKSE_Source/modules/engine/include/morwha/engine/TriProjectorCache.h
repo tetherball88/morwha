@@ -91,7 +91,8 @@ namespace MORWHA::Engine {
             const std::array<float, 18>& morphNoise,
             Foundation::Seed64 seed,
             bool isOneDonorRelative,
-            bool allowCrossRaceMorphs = false);
+            bool allowCrossRaceMorphs = false,
+            bool isJuvenileTarget = false);
 
         [[nodiscard]] static std::vector<float> SynthesizeSanitizedAnchorVertices(
             const CanonicalRaceGeometry& geom,
@@ -101,7 +102,8 @@ namespace MORWHA::Engine {
             const RE::TESRace* secondRaceForNoseEyes,
             const std::vector<std::int32_t>& allowedNose,
             const std::vector<std::int32_t>& allowedEyes,
-            const Foundation::FaceMorphVector& individualAnchor);
+            const Foundation::FaceMorphVector& individualAnchor,
+            bool isJuvenileTarget = false);
 
         void EnforceOrbitalClearanceForTarget(
             RE::TESRace* targetRace,
@@ -109,7 +111,8 @@ namespace MORWHA::Engine {
             Foundation::TopologyPool targetTopology,
             Foundation::FaceMorphVector& faceMorphs,
             std::span<const std::int32_t> allowedEyesPresets = {},
-            std::span<const std::int32_t> allowedMouthPresets = {});
+            std::span<const std::int32_t> allowedMouthPresets = {},
+            bool isJuvenileTarget = false);
 
         [[nodiscard]] std::vector<float> ComputeSpecCrossRaceEarDeltas(
             RE::TESRace* targetRace,

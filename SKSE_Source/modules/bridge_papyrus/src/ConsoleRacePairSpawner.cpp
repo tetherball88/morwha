@@ -2,6 +2,7 @@
 
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
+#include "morwha/engine/TesNpcHydrator.h"
 
 #include <RE/A/Actor.h>
 #include <RE/C/ConsoleLog.h>
@@ -49,7 +50,8 @@ namespace MORWHA::Bridge::Papyrus {
                 "child", "offspring", "spawn", "player",
                 "male", "m", "female", "f", "anysex", "randomsex", "anyrace", "rerollrace",
                 "young", "youngadult", "young_adult", "mature", "adult",
-                "middle", "middleaged", "middle_aged", "elder", "old"
+                "middle", "middleaged", "middle_aged", "elder", "old",
+                "kid", "youngchild", "young_child"
             };
             for (const auto kw : kReserved) {
                 if (EqualsIgnoreCase(token, kw)) {
@@ -146,7 +148,7 @@ namespace MORWHA::Bridge::Papyrus {
             Foundation::Sex wantSex) {
             std::vector<RE::TESNPC*> strictPool;
             std::vector<RE::TESNPC*> relaxedPool;
-            if (!targetRace || targetRace->IsChildRace()) {
+            if (!targetRace || Engine::IsEffectiveChildRace(targetRace)) {
                 return strictPool;
             }
             auto* dataHandler = RE::TESDataHandler::GetSingleton();
@@ -254,7 +256,7 @@ namespace MORWHA::Bridge::Papyrus {
 
         const std::string suffixed = std::string(token) + "Race";
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
-            if (!race || race->IsChildRace()) {
+            if (!race || Engine::IsEffectiveChildRace(race)) {
                 continue;
             }
             const char* rawEdid = race->GetFormEditorID();
@@ -300,11 +302,14 @@ namespace MORWHA::Bridge::Papyrus {
             return true;
         }
 
+        const bool isChildBatch = (batchAge == Foundation::AgeBracket::Child);
         const std::string pairLabel =
             std::format("{}-{}", FormatShortRaceName(raceA), FormatShortRaceName(raceB));
         PrintLine(std::format(
-            "MORWHA: Spawning 3M + 3F {} batch (pools: {}={}M/{}F, {}={}M/{}F):",
+            "{}: Spawning 3M + 3F {}{} batch (pools: {}={}M/{}F, {}={}M/{}F):",
+            isChildBatch ? "MORWHA Kid" : "MORWHA",
             pairLabel,
+            isChildBatch ? " child" : "",
             FormatShortRaceName(raceA),
             poolAMale.size(),
             poolAFemale.size(),
@@ -318,7 +323,12 @@ namespace MORWHA::Bridge::Papyrus {
         std::mt19937_64 rng(tickSeed ^ ((++s_batchNonce) * 0x9E3779B97F4A7C15ull));
 
         auto& coord = App::SynthesisCoordinator::GetSingleton();
+        bool abortedBatch = false;
+        std::size_t spawnedCount = 0u;
         for (const std::int32_t sex : { 0, 1 }) {
+            if (abortedBatch) {
+                break;
+            }
             for (int n = 1; n <= 3; ++n) {
                 bool useAMaleBFemale = canAMaleBFemale;
                 if (canAMaleBFemale && canAFemaleBMale) {
@@ -345,11 +355,14 @@ namespace MORWHA::Bridge::Papyrus {
                 req.donorB = parentB;
                 req.sexInt = sex;
                 req.ageBracket = batchAge;
-                req.displayName = std::format("{} {}{}", pairLabel, sex == 0 ? 'M' : 'F', n);
-                req.slotKeyPrefix = "offspring_mortal";
+                req.displayName = isChildBatch
+                    ? std::format("{} Kid {}{}", pairLabel, sex == 0 ? 'M' : 'F', n)
+                    : std::format("{} {}{}", pairLabel, sex == 0 ? 'M' : 'F', n);
+                req.slotKeyPrefix = isChildBatch ? "child_offspring" : "offspring_mortal";
 
                 const auto outcome = coord.SpawnMortal(req);
                 if (outcome.actor) {
+                    ++spawnedCount;
                     PrintLine(std::format(
                         "  {} -> '{}' ({:08X}) x '{}' ({:08X})",
                         req.displayName,
@@ -357,6 +370,9 @@ namespace MORWHA::Bridge::Papyrus {
                         parentA->GetFormID(),
                         parentB->GetFullName() ? parentB->GetFullName() : "",
                         parentB->GetFormID()));
+                } else if (isChildBatch && spawnedCount == 0u) {
+                    abortedBatch = true;
+                    break;
                 }
             }
         }

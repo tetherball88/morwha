@@ -28,7 +28,8 @@ namespace MORWHA::Foundation {
         YoungAdult = 1,
         Mature = 2,
         MiddleAged = 3,
-        Elder = 4
+        Elder = 4,
+        Child = 5
     };
 
     enum class FaceCluster : std::uint8_t {

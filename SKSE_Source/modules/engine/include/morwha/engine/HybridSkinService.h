@@ -1,6 +1,7 @@
 #pragma once
 
 #include "morwha/core/MorwhaCore.h"
+#include "morwha/engine/HybridChildSkinSupport.h"
 #include "morwha/engine/SynthesisSettings.h"
 #include "morwha/foundation/DomainTypes.h"
 #include "morwha/state/RegistryTypes.h"
@@ -46,6 +47,11 @@ namespace MORWHA::Engine {
         [[nodiscard]] std::size_t GetDiscoveredStencilCount() const noexcept;
 
         [[nodiscard]] bool IsCoatGroupReadyForSettings(
+            Core::HybridCoatGroup group,
+            Foundation::Sex sex,
+            bool enableGeneratedHybridSkins) const noexcept;
+
+        [[nodiscard]] bool IsChildCoatGroupReadyForSettings(
             Core::HybridCoatGroup group,
             Foundation::Sex sex,
             bool enableGeneratedHybridSkins) const noexcept;
@@ -162,6 +168,10 @@ namespace MORWHA::Engine {
             const Core::HybridCoatDescriptor& coat,
             Foundation::Sex sex);
 
+        [[nodiscard]] const GeneratedArchetypeSet* GetOrGenerateChildArchetypeTextureSets(
+            const Core::HybridCoatDescriptor& coat,
+            Foundation::Sex sex);
+
         [[nodiscard]] RE::BGSTextureSet* CreateRuntimeSkinTextureSet(
             std::string_view editorId,
             const GeneratedPartPaths& paths);
@@ -183,6 +193,7 @@ namespace MORWHA::Engine {
 
         std::unordered_set<std::string> availableStencilFiles_{};
         FamilySexBasePaths basePaths_[3][2]{};
+        std::array<ChildSexBasePaths, 2> childBasePaths_{};
         SurfaceSourcePaths tailSourcePaths_[2][2]{};
 
         std::unordered_map<std::string, VfsTextureMeta> vfsMetaCache_{};
@@ -190,6 +201,7 @@ namespace MORWHA::Engine {
         bool cacheDirty_{ false };
 
         std::unordered_map<std::string, GeneratedPartPaths> generatedSlotPaths_{};
+        std::unordered_map<std::string, ChildGeneratedPartPaths> generatedChildSlotPaths_{};
         std::unordered_map<std::string, GeneratedArchetypeSet> archetypeTxstCache_{};
         std::unordered_map<std::string, RE::TESObjectARMA*> hybridArmaCache_{};
         std::unordered_map<std::string, RE::TESObjectARMO*> hybridSkinArmorCache_{};

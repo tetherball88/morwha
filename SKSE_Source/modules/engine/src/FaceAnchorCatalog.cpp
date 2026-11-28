@@ -2,6 +2,7 @@
 
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/EngineLogging.h"
+#include "morwha/engine/HeadPartPoolIndexer.h"
 #include "morwha/engine/TesNpcHydrator.h"
 
 #include <string>
@@ -47,7 +48,23 @@ namespace MORWHA::Engine {
         }
 
         const std::string_view rawEdid = race->GetFormEditorID() ? race->GetFormEditorID() : "";
-        const std::string raceKey = Core::NormalizeRaceKey(rawEdid);
+        std::string raceKey = Core::NormalizeRaceKey(rawEdid);
+        if (IsEffectiveChildRace(race)) {
+            const std::uint32_t ownSkyrimId =
+                (race->GetFile(0) &&
+                 HeadPartPoolIndexer::EqualsCaseInsensitive(race->GetFile(0)->GetFilename(), "Skyrim.esm"))
+                    ? race->GetLocalFormID()
+                    : 0u;
+            const std::string_view morphEdid =
+                (race->morphRace && race->morphRace->GetFormEditorID())
+                    ? race->morphRace->GetFormEditorID()
+                    : "";
+            const std::string childStem =
+                Core::ClassifyChildRaceAncestryStem(rawEdid, ownSkyrimId, morphEdid, 0u);
+            if (!childStem.empty()) {
+                raceKey = Core::NormalizeRaceKey(childStem);
+            }
+        }
         const std::string morphKey =
             (race->morphRace && race->morphRace->GetFormEditorID())
                 ? Core::NormalizeRaceKey(race->morphRace->GetFormEditorID())

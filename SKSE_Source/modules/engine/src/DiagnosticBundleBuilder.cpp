@@ -1,6 +1,7 @@
 #include "morwha/engine/DiagnosticBundleBuilder.h"
 
 #include "morwha/core/MorwhaCore.h"
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 #include "morwha/engine/ChimeraEngineSupport.h"
 #include "morwha/engine/DonorPhenotypeExtractor.h"
@@ -1105,6 +1106,9 @@ namespace MORWHA::Engine {
         };
         zip.AddTextFile("summary.json", summaryJson.dump(2));
         zip.AddTextFile("environment/load_order.json", CollectLoadOrderJson().dump(2));
+        zip.AddTextFile(
+            "environment/child_race_catalog.json",
+            ChildRaceCatalog::GetSingleton().DumpDiagnosticSummaryJson());
         zip.AddTextFile(
             "environment/hybrid_skin_service.json",
             HybridSkinService::GetSingleton().DumpDiagnosticSummaryJson());

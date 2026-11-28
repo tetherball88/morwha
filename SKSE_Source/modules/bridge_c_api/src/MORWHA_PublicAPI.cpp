@@ -46,7 +46,7 @@ namespace {
 
     [[nodiscard]] MORWHA::Foundation::AgeBracket ToInternalAgeBracket(MORWHA_AgeBracket b) noexcept {
         const auto raw = static_cast<std::uint8_t>(b);
-        return (raw <= 4u)
+        return (raw <= 5u)
                    ? static_cast<MORWHA::Foundation::AgeBracket>(raw)
                    : MORWHA::Foundation::AgeBracket::Auto;
     }

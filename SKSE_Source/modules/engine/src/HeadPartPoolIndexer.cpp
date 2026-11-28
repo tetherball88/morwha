@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cmath>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -251,6 +252,25 @@ namespace MORWHA::Engine {
                    HeadPartPoolIndexer::EqualsCaseInsensitive(name, "High Poly Head Vampire Fix.esp");
         }
 
+        [[nodiscard]] bool IsFileOrMasterOf(
+            const RE::TESFile* candidate,
+            const RE::TESFile* owner) noexcept {
+            if (!candidate || !owner) {
+                return false;
+            }
+            if (candidate == owner) {
+                return true;
+            }
+            if (owner->masterPtrs && owner->masterCount > 0u) {
+                for (std::uint32_t i = 0u; i < owner->masterCount; ++i) {
+                    if (owner->masterPtrs[i] == candidate) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         [[nodiscard]] bool IsAuthoritativeMasterForRace(
             const RE::TESFile* file,
             const RE::TESRace* race) noexcept {
@@ -260,9 +280,20 @@ namespace MORWHA::Engine {
             if (IsBaseOrHphMaster(file)) {
                 return true;
             }
-            return race &&
-                   (file == race->GetFile(0) ||
-                    (race->morphRace && file == race->morphRace->GetFile(0)));
+            if (!race) {
+                return false;
+            }
+            if (IsFileOrMasterOf(file, race->GetFile(0)) ||
+                (race->morphRace && IsFileOrMasterOf(file, race->morphRace->GetFile(0)))) {
+                return true;
+            }
+            if (IsEffectiveChildRace(race)) {
+                if (IsFileOrMasterOf(file, race->GetFile()) ||
+                    (race->skin && IsFileOrMasterOf(file, race->skin->GetFile(0)))) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         [[nodiscard]] bool IsOfficialPatchFile(const RE::TESFile* file) noexcept {
@@ -283,12 +314,14 @@ namespace MORWHA::Engine {
         [[nodiscard]] bool IsBespokeFollowerPart(
             const RE::BGSHeadPart* hp,
             const std::unordered_set<const RE::TESFile*>& pluginsWithNonPresetNpcs,
+            const std::unordered_set<const RE::TESFile*>& raceDefiningPlugins,
             const std::unordered_map<const RE::BGSHeadPart*, std::uint32_t>& npcUsageCount) {
             if (!hp) {
                 return false;
             }
             const auto* originFile = hp->GetFile(0);
-            if (!originFile || IsBaseOrHphMaster(originFile)) {
+            if (!originFile || IsBaseOrHphMaster(originFile) ||
+                raceDefiningPlugins.contains(originFile)) {
                 return false;
             }
             if (!pluginsWithNonPresetNpcs.contains(originFile)) {
@@ -299,22 +332,83 @@ namespace MORWHA::Engine {
             return usedBy < kMinSharedNpcUsageCount;
         }
 
+        [[nodiscard]] bool IsChildExclusiveValidRaces(const RE::BGSListForm* validRaces) noexcept {
+            if (!validRaces || validRaces->forms.empty()) {
+                return false;
+            }
+            for (const auto* form : validRaces->forms) {
+                const auto* r = form ? form->As<RE::TESRace>() : nullptr;
+                if (!r || !IsEffectiveChildRace(r)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool IsEligibleChildHairMesh(
+            const RE::BGSHeadPart* hp,
+            const RE::BGSHeadPart* refChildFace,
+            std::unordered_map<std::string, bool>& cache,
+            std::unordered_map<std::string, std::vector<std::uint8_t>>& nifBytesCache) {
+            if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kHair ||
+                hp->model.c_str() == nullptr || hp->model.c_str()[0] == '\0') {
+                return false;
+            }
+            const std::string hairNorm = NormalizeAssetPath(hp->model.c_str());
+            if (hairNorm.empty()) {
+                return false;
+            }
+            const std::string faceNorm =
+                (refChildFace && refChildFace->model.c_str() != nullptr)
+                    ? NormalizeAssetPath(refChildFace->model.c_str())
+                    : std::string{};
+            const std::string cacheKey = faceNorm.empty() ? hairNorm : (hairNorm + "|" + faceNorm);
+            if (const auto it = cache.find(cacheKey); it != cache.end()) {
+                return it->second;
+            }
+            auto getOrReadNif = [&](std::string_view rawPath,
+                                    const std::string& normKey) -> const std::vector<std::uint8_t>& {
+                if (const auto bit = nifBytesCache.find(normKey); bit != nifBytesCache.end()) {
+                    return bit->second;
+                }
+                std::vector<std::uint8_t> bytes;
+                const std::string vfsPath = BuildMeshVfsPath(rawPath);
+                if (!vfsPath.empty()) {
+                    (void)ReadVfsFileBytes(vfsPath, bytes);
+                }
+                return nifBytesCache.emplace(normKey, std::move(bytes)).first->second;
+            };
+
+            const auto& hairBytes = getOrReadNif(hp->model.c_str(), hairNorm);
+            bool eligible = !hairBytes.empty() && Core::IsChildHairMeshEligible(hairBytes);
+            if (eligible && refChildFace && !faceNorm.empty()) {
+                const auto& faceBytes = getOrReadNif(refChildFace->model.c_str(), faceNorm);
+                if (!faceBytes.empty()) {
+                    eligible = Core::IsChildHairCompatibleWithHeadMesh(hairBytes, faceBytes);
+                }
+            }
+            cache.emplace(cacheKey, eligible);
+            return eligible;
+        }
+
         [[nodiscard]] bool PassesCanonicalGeometryGate(
             const RE::BGSHeadPart* hp,
             const RE::TESRace* race,
             const std::vector<GeometrySignature>& canonicalEyeSignatures,
             const std::vector<GeometrySignature>& canonicalBrowSignatures,
-            EyeNifGeoCache& eyeGeoCache) {
+            EyeNifGeoCache& eyeGeoCache,
+            bool allowAuthoritativeBypass) {
             if (!hp) {
                 return false;
             }
+            const bool isChildRace = (race != nullptr) && IsEffectiveChildRace(race);
             const auto type = hp->type.get();
             if (type == RE::BGSHeadPart::HeadPartType::kEyes) {
-                if (!HasValidPlayableEyeSetup(hp, /*requireRaceTri=*/false) ||
+                if ((!isChildRace && !HasValidPlayableEyeSetup(hp, /*requireRaceTri=*/false)) ||
                     !IsBilateralTwoEyedPart(hp, eyeGeoCache)) {
                     return false;
                 }
-                if (IsAuthoritativeMasterForRace(hp->GetFile(0), race) ||
+                if ((allowAuthoritativeBypass && IsAuthoritativeMasterForRace(hp->GetFile(0), race)) ||
                     canonicalEyeSignatures.empty()) {
                     return true;
                 }
@@ -338,7 +432,7 @@ namespace MORWHA::Engine {
                 }
                 return false;
             }
-            if (IsAuthoritativeMasterForRace(hp->GetFile(0), race)) {
+            if (allowAuthoritativeBypass && IsAuthoritativeMasterForRace(hp->GetFile(0), race)) {
                 return true;
             }
             if (type == RE::BGSHeadPart::HeadPartType::kEyebrows) {
@@ -360,6 +454,29 @@ namespace MORWHA::Engine {
                                : !hp->flags.all(RE::BGSHeadPart::Flag::kMale)) {
                     return false;
                 }
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool PassesUnflaggedHairOwnershipSexGate(
+            const RE::BGSHeadPart* hp,
+            Foundation::Sex sex,
+            const std::unordered_map<const RE::BGSHeadPart*, std::array<std::uint32_t, 2>>& npcSexUsageCount) {
+            if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kHair ||
+                hp->flags.any(RE::BGSHeadPart::Flag::kMale, RE::BGSHeadPart::Flag::kFemale)) {
+                return true;
+            }
+            const auto it = npcSexUsageCount.find(hp);
+            if (it == npcSexUsageCount.end()) {
+                return true;
+            }
+            const std::uint32_t maleUsers = it->second[0];
+            const std::uint32_t femaleUsers = it->second[1];
+            if (sex == Foundation::Sex::Female && maleUsers >= 2u && femaleUsers == 0u) {
+                return false;
+            }
+            if (sex == Foundation::Sex::Male && femaleUsers >= 2u && maleUsers == 0u) {
+                return false;
             }
             return true;
         }
@@ -389,7 +506,9 @@ namespace MORWHA::Engine {
             if (race->faceRelatedData[idx]) {
                 return race->faceRelatedData[idx];
             }
-            if (race->morphRace && race->morphRace->faceRelatedData[idx]) {
+            if (race->morphRace &&
+                (!IsEffectiveChildRace(race) || IsEffectiveChildRace(race->morphRace)) &&
+                race->morphRace->faceRelatedData[idx]) {
                 return race->morphRace->faceRelatedData[idx];
             }
             return nullptr;
@@ -402,12 +521,18 @@ namespace MORWHA::Engine {
             if (!hp || !race || !MatchesSexFlag(hp, sex) || !hp->validRaces) {
                 return false;
             }
-            return hp->validRaces->HasForm(race) ||
-                   (race->morphRace && hp->validRaces->HasForm(race->morphRace));
+            if (hp->validRaces->HasForm(race)) {
+                return true;
+            }
+            return race->morphRace != nullptr &&
+                   (!IsEffectiveChildRace(race) || IsEffectiveChildRace(race->morphRace)) &&
+                   hp->validRaces->HasForm(race->morphRace);
         }
 
-        [[nodiscard]] bool HasValidFaceChargenTri(const RE::BGSHeadPart* hp) noexcept {
-            if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace) {
+        [[nodiscard]] bool HasValidFaceChargenTri(
+            const RE::BGSHeadPart* hp,
+            bool allowStaticChildFace = false) noexcept {
+            if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace || allowStaticChildFace) {
                 return true;
             }
             const char* tri = hp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
@@ -512,6 +637,7 @@ namespace MORWHA::Engine {
             std::vector<GeometrySignature>& outEyeSignatures,
             std::vector<GeometrySignature>& outBrowSignatures,
             EyeNifGeoCache& eyeGeoCache) {
+            const bool isChildRace = (race != nullptr) && IsEffectiveChildRace(race);
             auto recordIfAuthoritative = [&](const RE::BGSHeadPart* hp) {
                 if (!hp) {
                     return;
@@ -524,8 +650,8 @@ namespace MORWHA::Engine {
                 if (!IsAuthoritativeMasterForRace(hp->GetFile(0), race)) {
                     return;
                 }
-                if (!HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded) ||
-                    !HasValidFaceChargenTri(hp)) {
+                if (!HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded, isChildRace) ||
+                    !HasValidFaceChargenTri(hp, isChildRace)) {
                     return;
                 }
                 auto sig = MakeGeometrySignature(hp);
@@ -541,8 +667,13 @@ namespace MORWHA::Engine {
 
             for (const auto* hp : allCandidates) {
                 if (!hp || !MatchesPartSexAndRace(hp, race, sex) ||
-                    !hp->flags.all(RE::BGSHeadPart::Flag::kPlayable) ||
                     (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+                    continue;
+                }
+                if (isChildRace && !IsChildExclusiveValidRaces(hp->validRaces)) {
+                    continue;
+                }
+                if (!hp->flags.all(RE::BGSHeadPart::Flag::kPlayable) && !isChildRace) {
                     continue;
                 }
                 recordIfAuthoritative(hp);
@@ -598,10 +729,30 @@ namespace MORWHA::Engine {
             bool smpLoaded,
             const std::vector<RE::BGSHeadPart*>& allCandidates,
             const std::unordered_set<const RE::TESFile*>& pluginsWithNonPresetNpcs,
+            const std::unordered_set<const RE::TESFile*>& raceDefiningPlugins,
             const std::unordered_map<const RE::BGSHeadPart*, std::uint32_t>& npcUsageCount,
+            const std::unordered_map<const RE::BGSHeadPart*, std::array<std::uint32_t, 2>>& npcSexUsageCount,
             std::unordered_map<std::string, bool>& crownBaldHairCache,
             std::size_t& crownBaldCount,
+            std::unordered_map<std::string, bool>& childHairEligibleCache,
+            std::unordered_map<std::string, std::vector<std::uint8_t>>& childNifBytesCache,
             EyeNifGeoCache& eyeGeoCache) {
+            const bool isChildRace = (race != nullptr) && IsEffectiveChildRace(race);
+            const RE::SEX reSexEarly =
+                (sex == Foundation::Sex::Female) ? RE::SEX::kFemale : RE::SEX::kMale;
+            const RE::BGSHeadPart* refChildFace = nullptr;
+            if (isChildRace && race) {
+                refChildFace = const_cast<RE::TESRace*>(race)->GetHeadPartByType(
+                    RE::BGSHeadPart::HeadPartType::kFace, reSexEarly);
+                if (!refChildFace && faceRelated && faceRelated->headParts) {
+                    for (const auto* entry : *faceRelated->headParts) {
+                        if (entry && entry->type.get() == RE::BGSHeadPart::HeadPartType::kFace) {
+                            refChildFace = entry;
+                            break;
+                        }
+                    }
+                }
+            }
             std::vector<GeometrySignature> canonicalEyeSignatures;
             std::vector<GeometrySignature> canonicalBrowSignatures;
             CollectCanonicalSignatures(
@@ -643,10 +794,6 @@ namespace MORWHA::Engine {
                     const std::string_view faceEdid = hp->GetFormEditorID() ? hp->GetFormEditorID() : "";
                     return HeadPartPoolIndexer::EqualsCaseInsensitive(faceEdid, canonicalHphFaceEdid);
                 }
-                // Custom races often append themselves to vanilla Skyrim.esm FormLists
-                // (e.g. HeadPartsNordandVampire) to share hairs/brows. Require both direct race
-                // membership AND a custom-race ownership link so base HPH faces (00KLH_*HeadNord)
-                // never leak onto custom races via shared vanilla FormLists.
                 const bool directlyAllowsRace =
                     (hp->validRaces != nullptr && hp->validRaces->HasForm(race)) ||
                     isListedInOwnRaceHeadParts(hp);
@@ -669,6 +816,8 @@ namespace MORWHA::Engine {
             };
 
             std::vector<RE::BGSHeadPart*> baldFallbackHairs;
+            std::vector<RE::BGSHeadPart*> mixedListChildFallbackHairs;
+            std::vector<RE::BGSHeadPart*> mixedListChildBaldFallbackHairs;
             for (auto* hp : allCandidates) {
                 if (!hp) {
                     continue;
@@ -678,27 +827,54 @@ namespace MORWHA::Engine {
                     !IsAuthoritativeMasterForRace(hp->GetFile(0), race)) {
                     continue;
                 }
-                if (!HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded)) {
+                if (!HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded, isChildRace)) {
                     continue;
                 }
-                if (!MatchesPartSexAndRace(hp, race, sex)) {
+                if (!MatchesPartSexAndRace(hp, race, sex) ||
+                    !PassesUnflaggedHairOwnershipSexGate(hp, sex, npcSexUsageCount)) {
                     continue;
                 }
-                if (!hp->flags.all(RE::BGSHeadPart::Flag::kPlayable) ||
-                    (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+                if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
                     continue;
                 }
-                if (!HasValidFaceChargenTri(hp) || !passesHphFaceFilter(hp)) {
+                const bool isChildDedicated =
+                    !isChildRace ||
+                    IsChildExclusiveValidRaces(hp->validRaces) ||
+                    isListedInOwnRaceHeadParts(hp);
+                if (!hp->flags.all(RE::BGSHeadPart::Flag::kPlayable) &&
+                    !(isChildRace && isChildDedicated)) {
+                    continue;
+                }
+                if (isChildRace && !isChildDedicated &&
+                    (type == RE::BGSHeadPart::HeadPartType::kFace ||
+                     type == RE::BGSHeadPart::HeadPartType::kFacialHair ||
+                     type == RE::BGSHeadPart::HeadPartType::kScar)) {
+                    continue;
+                }
+                if (!HasValidFaceChargenTri(hp, isChildRace) || !passesHphFaceFilter(hp)) {
                     continue;
                 }
                 if (!PassesCanonicalGeometryGate(
-                        hp, race, canonicalEyeSignatures, canonicalBrowSignatures, eyeGeoCache)) {
+                        hp, race, canonicalEyeSignatures, canonicalBrowSignatures, eyeGeoCache, isChildDedicated)) {
                     continue;
                 }
-                if (type == RE::BGSHeadPart::HeadPartType::kHair &&
-                    IsCrownBaldHairMesh(hp, crownBaldHairCache, crownBaldCount)) {
-                    baldFallbackHairs.push_back(hp);
-                    continue;
+                if (type == RE::BGSHeadPart::HeadPartType::kHair) {
+                    if (isChildRace &&
+                        !IsEligibleChildHairMesh(hp, refChildFace, childHairEligibleCache, childNifBytesCache)) {
+                        continue;
+                    }
+                    if (IsCrownBaldHairMesh(hp, crownBaldHairCache, crownBaldCount)) {
+                        if (isChildDedicated) {
+                            baldFallbackHairs.push_back(hp);
+                        } else {
+                            AppendUniquePart(mixedListChildBaldFallbackHairs, hp);
+                        }
+                        continue;
+                    }
+                    if (!isChildDedicated) {
+                        AppendUniquePart(mixedListChildFallbackHairs, hp);
+                        continue;
+                    }
                 }
                 AddToPoolSlot(pool, hp);
             }
@@ -713,34 +889,42 @@ namespace MORWHA::Engine {
                         !IsAuthoritativeMasterForRace(hp->GetFile(0), race)) {
                         continue;
                     }
-                    if (!HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded)) {
+                    if (!HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded, isChildRace)) {
                         continue;
                     }
-                    if (IsBespokeFollowerPart(hp, pluginsWithNonPresetNpcs, npcUsageCount)) {
+                    if (!IsAuthoritativeMasterForRace(hp->GetFile(0), race) &&
+                        IsBespokeFollowerPart(hp, pluginsWithNonPresetNpcs, raceDefiningPlugins, npcUsageCount)) {
                         continue;
                     }
-                    if (!MatchesSexFlag(hp, sex)) {
+                    if (!MatchesSexFlag(hp, sex) ||
+                        !PassesUnflaggedHairOwnershipSexGate(hp, sex, npcSexUsageCount)) {
                         continue;
                     }
                     if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
                         continue;
                     }
-                    if (type != RE::BGSHeadPart::HeadPartType::kFace &&
+                    if (!isChildRace &&
+                        type != RE::BGSHeadPart::HeadPartType::kFace &&
                         type != RE::BGSHeadPart::HeadPartType::kMisc &&
                         !hp->flags.all(RE::BGSHeadPart::Flag::kPlayable)) {
                         continue;
                     }
-                    if (!HasValidFaceChargenTri(hp) || !passesHphFaceFilter(hp)) {
+                    if (!HasValidFaceChargenTri(hp, isChildRace) || !passesHphFaceFilter(hp)) {
                         continue;
                     }
                     if (!PassesCanonicalGeometryGate(
-                            hp, race, canonicalEyeSignatures, canonicalBrowSignatures, eyeGeoCache)) {
+                            hp, race, canonicalEyeSignatures, canonicalBrowSignatures, eyeGeoCache, true)) {
                         continue;
                     }
-                    if (type == RE::BGSHeadPart::HeadPartType::kHair &&
-                        IsCrownBaldHairMesh(hp, crownBaldHairCache, crownBaldCount)) {
-                        baldFallbackHairs.push_back(hp);
-                        continue;
+                    if (type == RE::BGSHeadPart::HeadPartType::kHair) {
+                        if (isChildRace &&
+                            !IsEligibleChildHairMesh(hp, refChildFace, childHairEligibleCache, childNifBytesCache)) {
+                            continue;
+                        }
+                        if (IsCrownBaldHairMesh(hp, crownBaldHairCache, crownBaldCount)) {
+                            baldFallbackHairs.push_back(hp);
+                            continue;
+                        }
                     }
                     AddToPoolSlot(pool, hp);
                 }
@@ -748,6 +932,14 @@ namespace MORWHA::Engine {
 
             if (pool.hairs.empty() && !baldFallbackHairs.empty()) {
                 for (auto* hp : baldFallbackHairs) {
+                    AddToPoolSlot(pool, hp);
+                }
+            }
+            if (isChildRace && pool.hairs.empty()) {
+                const auto& childFallbackSrc = !mixedListChildFallbackHairs.empty()
+                                                   ? mixedListChildFallbackHairs
+                                                   : mixedListChildBaldFallbackHairs;
+                for (auto* hp : childFallbackSrc) {
                     AddToPoolSlot(pool, hp);
                 }
             }
@@ -787,14 +979,15 @@ namespace MORWHA::Engine {
                     auto* part = const_cast<RE::TESRace*>(r)->GetHeadPartByType(
                         RE::BGSHeadPart::HeadPartType::kFace, reSex);
                     if (part &&
-                        HeadPartPoolIndexer::IsPartCompatibleWithTopology(part, topology, smpLoaded) &&
-                        HasValidFaceChargenTri(part)) {
+                        HeadPartPoolIndexer::IsPartCompatibleWithTopology(part, topology, smpLoaded, isChildRace) &&
+                        HasValidFaceChargenTri(part, isChildRace)) {
                         return part;
                     }
                     return nullptr;
                 };
                 pool.primaryFace = tryRaceFace(race);
-                if (!pool.primaryFace && race->morphRace) {
+                if (!pool.primaryFace && race->morphRace &&
+                    (!isChildRace || IsEffectiveChildRace(race->morphRace))) {
                     pool.primaryFace = tryRaceFace(race->morphRace);
                 }
                 if (!pool.primaryFace && !pool.faces.empty()) {
@@ -809,21 +1002,61 @@ namespace MORWHA::Engine {
                 if (!r) {
                     return nullptr;
                 }
+                auto isEligibleMouth = [&](RE::BGSHeadPart* part) noexcept {
+                    return part != nullptr &&
+                           part->type.get() == RE::BGSHeadPart::HeadPartType::kMisc &&
+                           !part->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) &&
+                           (part->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) == 0 &&
+                           MatchesSexFlag(part, sex) &&
+                           IsAuthoritativeMasterForRace(part->GetFile(0), race) &&
+                           HeadPartPoolIndexer::IsPartCompatibleWithTopology(part, topology, smpLoaded, isChildRace);
+                };
+                auto mouthSpecificityKey = [&](const RE::BGSHeadPart* part, std::size_t orderIdx) noexcept {
+                    const bool hasExtra = !part->extraParts.empty();
+                    const bool fromRacePlugin =
+                        (r->GetFile(0) != nullptr && part->GetFile(0) == r->GetFile(0)) ||
+                        (r->GetFile() != nullptr && part->GetFile(0) == r->GetFile());
+                    const std::uint32_t invValidRaces =
+                        (part->validRaces != nullptr && !part->validRaces->forms.empty())
+                            ? (0xFFFFFFFFu - static_cast<std::uint32_t>(part->validRaces->forms.size()))
+                            : 0u;
+                    const bool hasTxst = (part->textureSet != nullptr);
+                    return std::tuple{ hasExtra, fromRacePlugin, invValidRaces, hasTxst, orderIdx };
+                };
+
+                RE::BGSHeadPart* best = nullptr;
+                std::size_t bestOrder = 0u;
+                if (const auto* fr = r->faceRelatedData[static_cast<std::size_t>(reSex)];
+                    fr && fr->headParts) {
+                    std::size_t idx = 0u;
+                    for (auto* part : *fr->headParts) {
+                        ++idx;
+                        if (!isEligibleMouth(part)) {
+                            continue;
+                        }
+                        if (!best || mouthSpecificityKey(part, idx) > mouthSpecificityKey(best, bestOrder)) {
+                            best = part;
+                            bestOrder = idx;
+                        }
+                    }
+                }
+                if (best) {
+                    return best;
+                }
                 auto* part = const_cast<RE::TESRace*>(r)->GetHeadPartByType(
                     RE::BGSHeadPart::HeadPartType::kMisc, reSex);
-                if (part &&
-                    IsAuthoritativeMasterForRace(part->GetFile(0), race) &&
-                    HeadPartPoolIndexer::IsPartCompatibleWithTopology(part, topology, smpLoaded)) {
-                    return part;
-                }
-                return nullptr;
+                return isEligibleMouth(part) ? part : nullptr;
             };
             RE::BGSHeadPart* raceNativeMouth = tryRaceMouth(race);
             const bool preserveRaceNativeMouth =
                 (raceNativeMouth != nullptr) &&
                 (!raceNativeMouth->extraParts.empty() ||
-                 (raceNativeMouth->GetFile(0) == race->GetFile(0) &&
-                  raceNativeMouth->textureSet != nullptr));
+                 (!IsVanillaOrDlcMaster(race->GetFile(0)) &&
+                  raceNativeMouth->GetFile(0) == race->GetFile(0) &&
+                  (raceNativeMouth->textureSet != nullptr ||
+                   (raceNativeMouth->validRaces != nullptr &&
+                    !raceNativeMouth->validRaces->forms.empty() &&
+                    raceNativeMouth->validRaces->forms.size() <= 2u))));
             if (preserveRaceNativeMouth) {
                 pool.primaryMouth = raceNativeMouth;
             } else if (topology == Foundation::TopologyPool::HighPolyHead) {
@@ -838,7 +1071,8 @@ namespace MORWHA::Engine {
             if (!pool.primaryMouth) {
                 pool.primaryMouth = raceNativeMouth;
             }
-            if (!pool.primaryMouth && race->morphRace) {
+            if (!pool.primaryMouth && race->morphRace &&
+                (!isChildRace || IsEffectiveChildRace(race->morphRace))) {
                 pool.primaryMouth = tryRaceMouth(race->morphRace);
             }
             if (!pool.primaryMouth && !pool.mouths.empty()) {
@@ -965,7 +1199,8 @@ namespace MORWHA::Engine {
     bool HeadPartPoolIndexer::IsPartCompatibleWithTopology(
         const RE::BGSHeadPart* hp,
         Foundation::TopologyPool topology,
-        bool smpLoaded) noexcept {
+        bool smpLoaded,
+        bool allowStaticChildParts) noexcept {
         if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart)) {
             return false;
         }
@@ -983,6 +1218,7 @@ namespace MORWHA::Engine {
 
         const auto type = hp->type.get();
         if (type == RE::BGSHeadPart::HeadPartType::kEyes &&
+            !allowStaticChildParts &&
             !HasValidPlayableEyeSetup(hp, /*requireRaceTri=*/false)) {
             return false;
         }
@@ -1015,6 +1251,7 @@ namespace MORWHA::Engine {
         // and native racial morph preset harvesting immune to RaceMenu skee64.dll bAllowAllMorphs=1.
         std::unordered_set<const RE::TESFile*> pluginsWithNonPresetNpcs;
         std::unordered_map<const RE::BGSHeadPart*, std::uint32_t> npcUsageCount;
+        std::unordered_map<const RE::BGSHeadPart*, std::array<std::uint32_t, 2>> npcSexUsageCount;
         for (auto* npc : dataHandler->GetFormArray<RE::TESNPC>()) {
             if (!npc) {
                 continue;
@@ -1030,7 +1267,8 @@ namespace MORWHA::Engine {
 
             if (!npc->IsDynamicForm() && npc->race && npc->faceData && defFile &&
                 IsAuthoritativeForMorphHarvest(defFile, npc->race) &&
-                (!overrideFile || IsAuthoritativeForMorphHarvest(overrideFile, npc->race))) {
+                (IsEffectiveChildRace(npc->race) || !overrideFile ||
+                 IsAuthoritativeForMorphHarvest(overrideFile, npc->race))) {
                 const auto npcSex =
                     (npc->GetSex() == RE::SEX::kFemale) ? Foundation::Sex::Female : Foundation::Sex::Male;
                 auto& slots = nativeMorphPresets_[MakeRaceSexKey(npc->race, npcSex)];
@@ -1052,11 +1290,20 @@ namespace MORWHA::Engine {
                 pluginsWithNonPresetNpcs.insert(overrideFile);
             }
             if (npc->headParts && npc->numHeadParts > 0) {
+                const std::size_t uSexIdx = (npc->GetSex() == RE::SEX::kFemale) ? 1u : 0u;
                 for (std::int8_t i = 0; i < npc->numHeadParts; ++i) {
                     if (const auto* part = npc->headParts[i]) {
                         ++npcUsageCount[part];
+                        ++npcSexUsageCount[part][uSexIdx];
                     }
                 }
+            }
+        }
+
+        std::unordered_set<const RE::TESFile*> raceDefiningPlugins;
+        for (const auto* r : dataHandler->GetFormArray<RE::TESRace>()) {
+            if (r && r->GetFile(0)) {
+                raceDefiningPlugins.insert(r->GetFile(0));
             }
         }
 
@@ -1082,7 +1329,8 @@ namespace MORWHA::Engine {
                 ++quarantinedCount;
                 continue;
             }
-            if (IsBespokeFollowerPart(hp, pluginsWithNonPresetNpcs, npcUsageCount)) {
+            if (!IsChildExclusiveValidRaces(hp->validRaces) &&
+                IsBespokeFollowerPart(hp, pluginsWithNonPresetNpcs, raceDefiningPlugins, npcUsageCount)) {
                 ++bespokeSkippedCount;
                 continue;
             }
@@ -1100,6 +1348,8 @@ namespace MORWHA::Engine {
         std::size_t hphReadyEntries = 0;
         std::unordered_map<std::string, bool> crownBaldHairCache;
         std::size_t crownBaldCount = 0;
+        std::unordered_map<std::string, bool> childHairEligibleCache;
+        std::unordered_map<std::string, std::vector<std::uint8_t>> childNifBytesCache;
         EyeNifGeoCache eyeGeoCache;
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
             if (!race) {
@@ -1122,12 +1372,16 @@ namespace MORWHA::Engine {
                     smpLoaded,
                     candidates,
                     pluginsWithNonPresetNpcs,
+                    raceDefiningPlugins,
                     npcUsageCount,
+                    npcSexUsageCount,
                     crownBaldHairCache,
                     crownBaldCount,
+                    childHairEligibleCache,
+                    childNifBytesCache,
                     eyeGeoCache);
 
-                if (highPolyHeadAvailable_) {
+                if (highPolyHeadAvailable_ && !IsEffectiveChildRace(race)) {
                     PopulateRaceSexPool(
                         entry.highPolyHead,
                         Foundation::TopologyPool::HighPolyHead,
@@ -1137,9 +1391,13 @@ namespace MORWHA::Engine {
                         smpLoaded,
                         candidates,
                         pluginsWithNonPresetNpcs,
+                        raceDefiningPlugins,
                         npcUsageCount,
+                        npcSexUsageCount,
                         crownBaldHairCache,
                         crownBaldCount,
+                        childHairEligibleCache,
+                        childNifBytesCache,
                         eyeGeoCache);
                     if (entry.highPolyHead.primaryFace && !entry.highPolyHead.hairs.empty() &&
                         !entry.highPolyHead.eyes.empty()) {
@@ -1190,7 +1448,7 @@ namespace MORWHA::Engine {
         for (const auto& [key, dualPool] : pools_) {
             (void)key;
             const RE::TESRace* r = dualPool.race;
-            if (!r || r->IsChildRace() || !IsVanillaOrDlcMaster(r->GetFile(0))) {
+            if (!r || IsEffectiveChildRace(r) || !IsVanillaOrDlcMaster(r->GetFile(0))) {
                 continue;
             }
             const std::string_view rawEdid = r->GetFormEditorID() ? r->GetFormEditorID() : "";
@@ -1216,7 +1474,7 @@ namespace MORWHA::Engine {
     Foundation::TopologyPool HeadPartPoolIndexer::SelectPreferredTopology(
         const RE::TESRace* race,
         Foundation::Sex sex) const noexcept {
-        if (!race || !highPolyHeadAvailable_) {
+        if (!race || IsEffectiveChildRace(race) || !highPolyHeadAvailable_) {
             return Foundation::TopologyPool::Vanilla;
         }
         const auto it = pools_.find(MakeRaceSexKey(race, sex));
@@ -1330,6 +1588,28 @@ namespace MORWHA::Engine {
         return false;
     }
 
+    bool HeadPartPoolIndexer::IsIndexedEyeInAnyPool(
+        const RE::BGSHeadPart* eyePart) const noexcept {
+        if (!built_ || !eyePart ||
+            eyePart->type.get() != RE::BGSHeadPart::HeadPartType::kEyes) {
+            return false;
+        }
+        for (const auto& [key, dualPool] : pools_) {
+            (void)key;
+            for (const auto* entry : dualPool.vanilla.eyes) {
+                if (entry == eyePart) {
+                    return true;
+                }
+            }
+            for (const auto* entry : dualPool.highPolyHead.eyes) {
+                if (entry == eyePart) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     bool HeadPartPoolIndexer::IsCompatibleIndexedBrowForRace(
         const RE::BGSHeadPart* browPart,
         const RE::TESRace* targetRace,
@@ -1382,7 +1662,10 @@ namespace MORWHA::Engine {
             return ownPresets;
         }
 
-        const auto morphIt = race->morphRace
+        const bool isChildRace = IsEffectiveChildRace(race);
+        const bool canUseMorphRace =
+            race->morphRace != nullptr && (!isChildRace || IsEffectiveChildRace(race->morphRace));
+        const auto morphIt = canUseMorphRace
                                  ? nativeMorphPresets_.find(MakeRaceSexKey(race->morphRace, sex))
                                  : nativeMorphPresets_.end();
         const auto& morphPresets =
@@ -1413,7 +1696,7 @@ namespace MORWHA::Engine {
         };
 
         auto [refVanTri, refHphTri] = extractChargenTriPair(race);
-        if (refVanTri.empty() && refHphTri.empty() && race->morphRace) {
+        if (refVanTri.empty() && refHphTri.empty() && canUseMorphRace) {
             std::tie(refVanTri, refHphTri) = extractChargenTriPair(race->morphRace);
         }
         if (refVanTri.empty() && refHphTri.empty()) {
@@ -1470,7 +1753,7 @@ namespace MORWHA::Engine {
     }
 
     bool HeadPartPoolIndexer::SharesHumanoidChargenTri(const RE::TESRace* race) const noexcept {
-        if (!built_ || !race || humanoidChargenTris_.empty()) {
+        if (!built_ || !race || IsEffectiveChildRace(race) || humanoidChargenTris_.empty()) {
             return false;
         }
         auto matchesRace = [&](const RE::TESRace* r) noexcept -> bool {
@@ -1528,8 +1811,11 @@ namespace MORWHA::Engine {
             return { getTri(it->second.vanilla.primaryFace), getTri(it->second.highPolyHead.primaryFace) };
         };
 
+        const bool canUseMorphRace =
+            race->morphRace != nullptr &&
+            (!IsEffectiveChildRace(race) || IsEffectiveChildRace(race->morphRace));
         auto [refVanTri, refHphTri] = getTriPair(race);
-        if (refVanTri.empty() && refHphTri.empty() && race->morphRace) {
+        if (refVanTri.empty() && refHphTri.empty() && canUseMorphRace) {
             std::tie(refVanTri, refHphTri) = getTriPair(race->morphRace);
         }
         if (refVanTri.empty() && refHphTri.empty()) {
@@ -1607,8 +1893,11 @@ namespace MORWHA::Engine {
             return NormalizeAssetPath(rawTri ? rawTri : "");
         };
 
+        const bool canUseMorphRace =
+            race->morphRace != nullptr &&
+            (!IsEffectiveChildRace(race) || IsEffectiveChildRace(race->morphRace));
         std::string refChargenTri = resolveRefChargenTri(race);
-        if (refChargenTri.empty() && race->morphRace) {
+        if (refChargenTri.empty() && canUseMorphRace) {
             refChargenTri = resolveRefChargenTri(race->morphRace);
         }
         if (refChargenTri.empty()) {
@@ -1673,6 +1962,57 @@ namespace MORWHA::Engine {
             const auto geoA = InspectEyeNifGeometry(sigA.model, s_eyeGeoCache);
             const auto geoB = InspectEyeNifGeometry(sigB.model, s_eyeGeoCache);
             return AreEyeCentersCompatible(geoA, geoB);
+        } catch (...) {
+            return false;
+        }
+    }
+
+    bool HeadPartPoolIndexer::HaveCompatibleEyeUvLayout(
+        const RE::BGSHeadPart* a,
+        const RE::BGSHeadPart* b) noexcept {
+        if (!a || !b ||
+            a->type.get() != RE::BGSHeadPart::HeadPartType::kEyes ||
+            b->type.get() != RE::BGSHeadPart::HeadPartType::kEyes) {
+            return false;
+        }
+        const std::string modelA = NormalizeAssetPath(a->model.c_str() ? a->model.c_str() : "");
+        const std::string modelB = NormalizeAssetPath(b->model.c_str() ? b->model.c_str() : "");
+        if (modelA.empty() || modelB.empty()) {
+            return false;
+        }
+        try {
+            thread_local EyeNifGeoCache s_eyeGeoCache;
+            if (!IsBilateralTwoEyedPart(a, s_eyeGeoCache) ||
+                !IsBilateralTwoEyedPart(b, s_eyeGeoCache)) {
+                return false;
+            }
+            if (modelA == modelB) {
+                return true;
+            }
+            thread_local std::unordered_map<std::string, std::vector<std::uint8_t>> s_eyeBytesCache;
+            thread_local std::unordered_map<std::string, bool> s_pairUvCache;
+            const std::string pairKey =
+                (modelA < modelB) ? (modelA + "|" + modelB) : (modelB + "|" + modelA);
+            if (const auto it = s_pairUvCache.find(pairKey); it != s_pairUvCache.end()) {
+                return it->second;
+            }
+            auto getEyeBytes = [&](const std::string& normModel, const char* rawPath)
+                -> const std::vector<std::uint8_t>& {
+                if (const auto it = s_eyeBytesCache.find(normModel); it != s_eyeBytesCache.end()) {
+                    return it->second;
+                }
+                std::vector<std::uint8_t> bytes;
+                const std::string vfsPath = BuildMeshVfsPath(rawPath);
+                if (!vfsPath.empty()) {
+                    (void)ReadVfsFileBytes(vfsPath, bytes);
+                }
+                return s_eyeBytesCache.emplace(normModel, std::move(bytes)).first->second;
+            };
+            const auto& bytesA = getEyeBytes(modelA, a->model.c_str());
+            const auto& bytesB = getEyeBytes(modelB, b->model.c_str());
+            const bool ok = Core::AreEyeMeshUvLayoutsCompatible(bytesA, bytesB);
+            s_pairUvCache.emplace(pairKey, ok);
+            return ok;
         } catch (...) {
             return false;
         }

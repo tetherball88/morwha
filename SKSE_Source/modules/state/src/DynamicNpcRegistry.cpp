@@ -641,7 +641,7 @@ namespace MORWHA::State {
             return SetError(outError, "Invalid topology enum value");
         }
         if (static_cast<std::uint8_t>(spec.ageBracket) >
-            static_cast<std::uint8_t>(Foundation::AgeBracket::Elder)) {
+            static_cast<std::uint8_t>(Foundation::AgeBracket::Child)) {
             return SetError(outError, "Invalid ageBracket enum value");
         }
         if (!ValidatePluginFormRef(spec.raceRef, true, "raceRef", outError) ||

@@ -354,7 +354,7 @@ namespace MORWHA::Engine {
                 return std::nullopt;
             }
 
-            if (race->data.flags.all(RE::RACE_DATA::Flag::kChild)) {
+            if (IsEffectiveChildRace(race)) {
                 MORWHA_LOG_WARN(
                     "ExtractDonorPhenotype: Child race {:08X} ('{}') on donor {:08X} is unsupported",
                     race->GetFormID(),

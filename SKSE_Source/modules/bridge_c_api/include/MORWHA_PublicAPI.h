@@ -23,7 +23,8 @@ enum class MORWHA_AgeBracket : std::uint8_t {
     YoungAdult = 1,
     Mature = 2,
     MiddleAged = 3,
-    Elder = 4
+    Elder = 4,
+    Child = 5
 };
 
 struct MORWHA_FactionRank {

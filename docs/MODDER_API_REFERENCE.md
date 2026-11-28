@@ -18,13 +18,15 @@ Every mortal spawned through M.O.R.W.H.A receives its own dedicated, persistent 
 - **Zero Orphan FormID Leaks**: Newly spawned mortals are staged with `committed = false`. They are promoted to `committed = true` (along with any MORWHA-spawned `donorA`/`donorB` ancestors) only when the player actually saves the game. Reloading/quitting without saving purges uncommitted `DPF.esp` slots automatically, and boot-time garbage collection (`mspawn gc`) reclaims slots from deleted saves across `<My Games>/Skyrim Special Edition/Saves/`.
 
 ### `AgeBracket` Resolution & Override Precedence
-`AgeBracket` (`Auto`, `YoungAdult`, `Mature`, `MiddleAged`, `Elder`) resolves **two** traits automatically during synthesis:
-1. **Skin Complexity (`faceTextureSet` + Age Tints + Hair Silvering)**:
-   - `Auto` resolves to `YoungAdult` for `TwoDonorOffspring` (e.g., graduated adult children) and selects an adult age bracket automatically for `ZeroDonorProcedural` and `OneDonorRelative`.
-   - Selects age-appropriate `faceDetailsTextureSets` for the target `(TESRace, Sex)`, applies age-graded facial tint layers, and blends silver hair pigment on `Elder`.
+`AgeBracket` (`Auto` = `0`, `YoungAdult` = `1`, `Mature` = `2`, `MiddleAged` = `3`, `Elder` = `4`, `Child` = `5`) resolves age-specific race, complexion, stature, and voice automatically during synthesis:
+1. **Strict Adult `Auto` & Explicit `Child` (`5`)**:
+   - `Auto` (`0`) stays **strictly adult** (`YoungAdult` for `TwoDonorOffspring` and an adult distribution for `ZeroDonorProcedural` and `OneDonorRelative`), so existing callers never spawn children accidentally.
+   - `Child` (`5`, JSON `"Child"`) resolves adult parent/override races to installed mortal `RACE_DATA::Flag::kChild` races (`ChildRaceCatalog`), failing closed when neither parent's macro-group has an installed child race, applying neotenic 3D morph guardrails, juvenile stature (`[0.95..1.05]` on `0.80` child race base height), zero wrinkle tints/silvering, and vanilla child defaults (`Child` class `0x013279`, `ChildOutfit01`–`ChildOutfit05`, `MaleChild` `0x013AE8` / `FemaleChild` `0x013AE9` voice, `Aggression = 0`, `Confidence = 0`, `Assistance = 0`, `Morality = 3`, `level = 4`, `isEssential = false`) whenever explicit archetype/AI/stats overrides are omitted.
+2. **Skin Complexity (`faceTextureSet` + Age Tints + Hair Silvering)**:
+   - Selects age-appropriate `faceDetailsTextureSets` for the target `(TESRace, Sex)`, applies age-graded facial tint layers on adults, and blends silver hair pigment on `Elder`.
    - **Override rule**: Passing an explicit `faceTextureSet` overrides automatic complexion selection.
-2. **Voice Type (`voiceType`)**:
-   - Maps `(TESRace, Sex, AgeBracket)` to curated `Skyrim.esm` adult `BGSVoiceType` pools (using young non-raspy voices `YoungEager` / `EvenToned` / `Commoner` for `YoungAdult` across Khajiit, Argonian, and Chimera lineages while preserving racial Khajiit/Argonian voices on `Mature`+, and grading human/mer/orc voices by age) and randomly picks one using the mortal's seed.
+3. **Voice Type (`voiceType`)**:
+   - Maps `(TESRace, Sex, AgeBracket)` to curated `Skyrim.esm` `BGSVoiceType` pools (`MaleChild` / `FemaleChild` on `Child`; young non-raspy voices `YoungEager` / `EvenToned` / `Sultry` + Mer/Orc racial voices on `YoungAdult`, progressing through mature/elder pools) and randomly picks one using the mortal's seed.
    - Enforces `VOICE_TYPE_DATA::Flag::kFemale == (sex == Female)` on every pool candidate so male and female voices never cross-assign.
    - **Override rule**: Passing an explicit `voiceType` always overrides automatic age-group voice selection.
 
@@ -95,7 +97,7 @@ struct MorwhaApi {
 | :--- | :--- | :--- | :--- |
 | `donorMode` | `MORWHA_DonorMode` | `ZeroDonorProcedural` (`0`) | `0` = Procedural, `1` = `OneDonorRelative` (`donorAFormId`), `2` = `TwoDonorOffspring` (`donorAFormId` + `donorBFormId`). |
 | `targetSex` | `int8_t` | `-1` | `0` = Male, `1` = Female, `-1` = Random (`50/50` seeded). |
-| `ageBracket` | `MORWHA_AgeBracket` | `Auto` (`0`) | `0` = Auto, `1` = `YoungAdult`, `2` = `Mature`, `3` = `MiddleAged`, `4` = `Elder`. |
+| `ageBracket` | `MORWHA_AgeBracket` | `Auto` (`0`) | `0` = Auto (adult only), `1` = `YoungAdult`, `2` = `Mature`, `3` = `MiddleAged`, `4` = `Elder`, `5` = `Child` (`kChild`). |
 | `forcePersist` | `uint8_t` | `1` | Passed to `PlaceObjectAtMe(..., forcePersist != 0)` and persisted on the spec. |
 | `anchorRefFormId` | `uint32_t` | `0` | **Required.** Live `RE::Actor` FormID where the mortal is placed. |
 | `raceFormId` | `uint32_t` | `0` | Optional `TESRace` override (`0` = anchor race for 0-donor, donor inheritance/chimera plan for 1/2-donor). |

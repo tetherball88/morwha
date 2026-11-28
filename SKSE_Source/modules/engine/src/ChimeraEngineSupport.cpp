@@ -118,10 +118,32 @@ namespace MORWHA::Engine {
 
     Core::TierAvailability QueryActiveChimeraTierAvailability(
         const SynthesisSettings& settings,
-        Foundation::Sex targetSex) noexcept {
+        Foundation::Sex targetSex,
+        bool isJuvenileTarget) noexcept {
         auto avail = ChimeraAccessoryCatalog::GetSingleton().GetTierAvailability(
             settings.khajiitTier2, settings.argonianTier2);
         const auto& hyb = HybridSkinService::GetSingleton();
+        if (isJuvenileTarget) {
+            if (settings.khajiitTier2.enableHybridSkin &&
+                hyb.IsChildCoatGroupReadyForSettings(
+                    Core::HybridCoatGroup::HumanoidKhajiitFur,
+                    targetSex,
+                    settings.enableGeneratedHybridSkins)) {
+                avail.tier2KhajiitAccessoriesReady = true;
+            }
+            if (settings.argonianTier2.enableHybridSkin &&
+                hyb.IsChildCoatGroupReadyForSettings(
+                    Core::HybridCoatGroup::HumanoidArgonianLizard,
+                    targetSex,
+                    settings.enableGeneratedHybridSkins)) {
+                avail.tier2ArgonianAccessoriesReady = true;
+            }
+            avail.tier2KhajiitOnArgonianReady = false;
+            avail.tier2ArgonianOnKhajiitReady = false;
+            avail.tier2HumanoidAccessoriesReady =
+                avail.tier2KhajiitAccessoriesReady && avail.tier2ArgonianAccessoriesReady;
+            return avail;
+        }
         if (settings.khajiitTier2.enableHybridSkin) {
             if (hyb.IsCoatGroupReadyForSettings(
                     Core::HybridCoatGroup::HumanoidKhajiitFur,

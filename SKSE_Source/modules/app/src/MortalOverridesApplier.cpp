@@ -283,16 +283,21 @@ namespace MORWHA::App {
         const State::DynamicNpcSpec& previousSpec,
         State::DynamicNpcSpec& newSpec) {
         newSpec.forcePersist = previousSpec.forcePersist;
-        newSpec.npcClassRef = previousSpec.npcClassRef;
-        newSpec.combatStyleRef = previousSpec.combatStyleRef;
-        newSpec.defaultOutfitRef = previousSpec.defaultOutfitRef;
-        newSpec.sleepOutfitRef = previousSpec.sleepOutfitRef;
         newSpec.crimeFactionRef = previousSpec.crimeFactionRef;
-        newSpec.ai = previousSpec.ai;
-        newSpec.stats = previousSpec.stats;
         newSpec.perkRefs = previousSpec.perkRefs;
         newSpec.spellRefs = previousSpec.spellRefs;
         newSpec.factions = previousSpec.factions;
+
+        const bool prevWasChild = (previousSpec.ageBracket == Foundation::AgeBracket::Child);
+        const bool newIsChild = (newSpec.ageBracket == Foundation::AgeBracket::Child);
+        if (prevWasChild == newIsChild) {
+            newSpec.npcClassRef = previousSpec.npcClassRef;
+            newSpec.combatStyleRef = previousSpec.combatStyleRef;
+            newSpec.defaultOutfitRef = previousSpec.defaultOutfitRef;
+            newSpec.sleepOutfitRef = previousSpec.sleepOutfitRef;
+            newSpec.ai = previousSpec.ai;
+            newSpec.stats = previousSpec.stats;
+        }
     }
 
     bool BuildMortalSpawnRequestFromJson(

@@ -21,6 +21,7 @@ namespace MORWHA::Engine {
         const SynthesisSettings& settings) noexcept;
     [[nodiscard]] Core::TierAvailability QueryActiveChimeraTierAvailability(
         const SynthesisSettings& settings,
-        Foundation::Sex targetSex) noexcept;
+        Foundation::Sex targetSex,
+        bool isJuvenileTarget = false) noexcept;
 
 }  // namespace MORWHA::Engine

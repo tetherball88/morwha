@@ -45,28 +45,44 @@ namespace MORWHA::Engine {
             outSkyrimLocalId = 0u;
             outFormId = 0u;
 
-            if (race) {
-                outFormId = race->GetFormID();
-                if (const char* ed = race->GetFormEditorID(); ed && ed[0] != '\0') {
+            const RE::TESRace* effectiveRace = race;
+            if (!effectiveRace && !fallbackRef.IsEmpty()) {
+                effectiveRace = ResolvePluginForm<RE::TESRace>(fallbackRef);
+            }
+
+            if (effectiveRace) {
+                outFormId = effectiveRace->GetFormID();
+                if (IsEffectiveChildRace(effectiveRace)) {
+                    const std::string_view ownEdid =
+                        effectiveRace->GetFormEditorID() ? effectiveRace->GetFormEditorID() : "";
+                    const std::uint32_t ownSkyrimId =
+                        (effectiveRace->GetFile(0) &&
+                         EqualsSkyrimEsm(effectiveRace->GetFile(0)->GetFilename()))
+                            ? effectiveRace->GetLocalFormID()
+                            : 0u;
+                    const std::string_view morphEdid =
+                        (effectiveRace->morphRace && effectiveRace->morphRace->GetFormEditorID())
+                            ? effectiveRace->morphRace->GetFormEditorID()
+                            : "";
+                    const std::uint32_t morphSkyrimId =
+                        (effectiveRace->morphRace && effectiveRace->morphRace->GetFile(0) &&
+                         EqualsSkyrimEsm(effectiveRace->morphRace->GetFile(0)->GetFilename()))
+                            ? effectiveRace->morphRace->GetLocalFormID()
+                            : 0u;
+                    outEdid = Core::ClassifyChildRaceAncestryStem(
+                        ownEdid, ownSkyrimId, morphEdid, morphSkyrimId);
+                    outSkyrimLocalId = 0u;
+                    return;
+                }
+                if (const char* ed = effectiveRace->GetFormEditorID(); ed && ed[0] != '\0') {
                     outEdid = ed;
                 }
-                if (const auto* file = race->GetFile(0);
+                if (const auto* file = effectiveRace->GetFile(0);
                     file && EqualsSkyrimEsm(file->GetFilename())) {
-                    outSkyrimLocalId = race->GetLocalFormID();
+                    outSkyrimLocalId = effectiveRace->GetLocalFormID();
                 }
-            }
-            if (outFormId == 0u && !fallbackRef.IsEmpty()) {
-                if (const auto* resolved = ResolvePluginForm<RE::TESRace>(fallbackRef)) {
-                    outFormId = resolved->GetFormID();
-                    if (outEdid.empty()) {
-                        if (const char* ed = resolved->GetFormEditorID(); ed && ed[0] != '\0') {
-                            outEdid = ed;
-                        }
-                    }
-                }
-                if (outSkyrimLocalId == 0u && EqualsSkyrimEsm(fallbackRef.plugin)) {
-                    outSkyrimLocalId = fallbackRef.localId;
-                }
+            } else if (!fallbackRef.IsEmpty() && EqualsSkyrimEsm(fallbackRef.plugin)) {
+                outSkyrimLocalId = fallbackRef.localId;
             }
         }
 
