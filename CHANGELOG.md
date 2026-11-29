@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.0-alpha
+
+### Added
+- **Young Children (`AgeBracket::Child` & `mkid`)**: Full runtime synthesis of mortal young children across **Vanilla**, **Simple + TK Children**, and **RS Children Overhaul** (plus optional *Kidmer*, *BeastHHBB*, and *RS Elven and Beast Children* packs, including playable-child overhauls that strip `Flag::kChild`), featuring juvenile morph/stature/weight regression, skull-dome-validated child hairstyles, neck-seam-validated child outfits, `The New Gentleman` child-safety exclusions (`TNG_Ignored`/`TNG_Excluded`/`TNG_Ungentified`, zero Slot 52 addons), automatic loose-VFS `"TailBone01"`–`"TailBone05"` child skeleton splicing with zero-restart RAM `NiNode` prototype patching for Tier-2 tails, and **28 new young-child `.mrst` hybrid fur/scale stencils** (`90` total in **Hybrid Skin Stencils `v1.1.0`**).
+- **Young-to-Adult Maturation (`mkid grow` / `mspawn grow`, `GrowUpMortal`, `GrowUpMortalJson`, `MORWHA_GrowUpMortal`)**: Extrapolates MORWHA-tracked young children (default `replace` in-place DPF upgrade) or external young children (Vanilla orphans, RS Children, TKAA, Fertility Mode Reloaded, Beeing Female — default `keep` side-by-side preview) plus `0`, `1`, or `2` optional adult parents into `YoungAdult`, `Mature`, `MiddleAged`, or `Elder` adults while preserving ancestry, complexion, stature, weight, skin/hair/iris coloration, chimera accessories/skins, and RPG overrides.
+- **Tiered Adult Female Makeup & `[Makeup]` INI Controls**: Replaces flat random makeup swatches with a 3-tier (`Bare` / `Soft` / `Defined`, softened for `Elder`) Oklab skin/hair-harmonized makeup synthesizer calibrated to Skyrim's FaceGen shader across blush, eyeshadow, eyeliner, and lips (layered in `CheekColor -> EyeSocketUpper -> Eyeliner -> LipColor` order with automatic multi-mask selection for makeup mods), configurable via `[Makeup]` opacity scales in `MORWHA.ini` (`fFemaleMakeupIntensity`, `fLipOpacityScale`, `fEyelinerOpacityScale`, `fBlushOpacityScale`, `fEyeshadowOpacityScale` in `[0.0..2.0]`) and live console control (`mspawn set makeup <0.0..2.0|on|off|default>`).
+- **Targeted Partial Reroll (`mspawn reroll <parts...>`)**: Reroll specific features in-place without regenerating the entire NPC — supporting face-shape clusters (`face`, `eyes`, `eye_shape`, `nose`, `brows`, `brow_shape`, `mouth`, `cheeks`, `jaw`, `chin`), head parts (`hair`, `eye_color`, `brow_style`, `beard`, `scars`), makeup (`makeup`, `lips`, `eyeliner`, `blush`, `eyeshadow`), colors/skin (`skin`, `hair_color`, `complexion`), mixed-heritage & chimera traits (`ears`, `pointed_ears` with independent `earMorphSeed`, `cat_ears`, `horns`, `teeth`, `tail`, `hybrid_skin`, `chimera`), `body`, and `voice` (run `mspawn reroll parts` in-game for the full list).
+
+### Improved
+- **Orbital & Oral Clearance Guardrails**: Hardened eye/mouth Z-buffer clearance sanitization across adult, juvenile, and partial face-cluster rerolls to prevent eyeball bulging or teeth clipping.
+
+### Fixed
+- **Man × Mer Pointed Ear Morphs**: Fixed chargen `.tri` quantization/feathering noise canceling cross-race pinna ear morphs on female and child heads, and fixed `Mortal3dSyncService` / `DiagnosticBundleBuilder` to patch Skyrim's `"FOD"` (`BSFaceGenBaseMorphExtraData`) with RTTI fallback so half-Mer pointed ears persist across live FaceGen animation frames on both Vanilla and High Poly Head meshes.
+
+---
+
 ## v0.1.1-alpha
 
 ### Added

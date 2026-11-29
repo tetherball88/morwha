@@ -232,10 +232,10 @@ foreach ($rel in $RequiredPaths) {
 $StencilDir = Join-Path $RepoRoot "SKSE\Plugins\MORWHA\SkinStencils"
 if (Test-Path $StencilDir) {
     $mrstFiles = @(Get-ChildItem -Path $StencilDir -Filter "*.mrst" -File)
-    if ($mrstFiles.Count -eq 62) {
-        Write-Pass "SkinStencils contains all 62 .mrst stencil files"
+    if ($mrstFiles.Count -eq 90) {
+        Write-Pass "SkinStencils contains all 90 .mrst stencil files (62 adult + 28 young-child)"
     } else {
-        Write-Fail ("SkinStencils has {0} .mrst file(s) (expected 62)" -f $mrstFiles.Count)
+        Write-Fail ("SkinStencils has {0} .mrst file(s) (expected 90)" -f $mrstFiles.Count)
     }
 }
 Write-Host ""

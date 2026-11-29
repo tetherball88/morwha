@@ -63,8 +63,8 @@ jobs:
           mkdir -p out
           COUNT=$(find SKSE/Plugins/MORWHA/SkinStencils -maxdepth 1 -name "*.mrst" | wc -l)
           echo "Packaging ${COUNT} .mrst stencil files..."
-          if [ "${COUNT}" -lt 62 ]; then
-            echo "Expected at least 62 .mrst files, found ${COUNT}" >&2
+          if [ "${COUNT}" -lt 90 ]; then
+            echo "Expected at least 90 .mrst files, found ${COUNT}" >&2
             exit 1
           fi
           zip -0 -r "out/MORWHA_SkinStencils_${VERSION}.zip" \
@@ -111,7 +111,7 @@ jobs:
           body: |
             Pre-baked 4-map 3D `.mrst` hybrid fur & scale skin stencils (${{ steps.meta.outputs.version }}) for **M.O.R.W.H.A** Tier-2 Beast & Beast-Cross Chimeras.
 
-            Covers `Vanilla` & `High Poly Head` faces, `Khajiit × Argonian` heads, and auto-detected `CBBE` / `3BA` / `TBD`, `BHUNP` / `UNP`, `Vanilla` (F/M), `UBE 2.0`, and `HIMBO` / `TNG` / `SOS` body meshes. Install once alongside **M.O.R.W.H.A** Core in MO2 / Vortex.
+            Covers `Vanilla` & `High Poly Head` adult faces, `Khajiit × Argonian` heads, auto-detected `CBBE` / `3BA` / `TBD`, `BHUNP` / `UNP`, `Vanilla` (F/M), `UBE 2.0`, and `HIMBO` / `TNG` / `SOS` adult body meshes, plus `Vanilla` / `Simple + TK` and `RS Children` young-child faces, bodies, and hands (90 `.mrst` stencils total). Install once alongside **M.O.R.W.H.A** Core in MO2 / Vortex.
           files: |
             out/MORWHA_SkinStencils_${{ steps.meta.outputs.version }}.zip
 

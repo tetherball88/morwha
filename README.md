@@ -8,9 +8,10 @@
 
 ## Core Capabilities
 
-- **Zero-Donor Procedural NPCs**: Generates balanced, non-caricature unique `TESNPC` records from `(race, sex, ageBracket, seed)` with automatic age-graded skin complexions and sex-checked `Skyrim.esm` voice pools.
-- **One-Donor Relatives & Two-Donor Offspring**: Extracts parental traits from live `Actor`s or base `TESNPC` records across `Vanilla` and `High Poly Head` topologies to synthesize family resemblances, stature, skin, hair, and iris inheritance.
-- **2-Tier Beast & Beast-Cross Chimeras**: Supports Tier-1 dominant-parent inheritance and Tier-2 native-race 4-map `.mrst` hybrid fur/scale skins + beast ears/horns/tails/slit-eyes/sharp-teeth across Humanoid/Mer × `{Khajiit, Argonian}` and `Khajiit × Argonian` pairings (cascading automatically `Tier 2 -> Tier 1` per lineage), with auto-detected body UV support (`CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla` F/M, `UBE 2.0`, `HIMBO`/`TNG`/`SOS`).
+- **Zero-Donor Procedural NPCs**: Generates balanced, non-caricature unique `TESNPC` records from `(race, sex, ageBracket, seed)` with automatic age-graded skin complexions, tiered Oklab skin-harmonized adult female makeup (configurable in `[Makeup]` of `MORWHA.ini`), and sex-checked `Skyrim.esm` voice pools.
+- **One-Donor Relatives & Two-Donor Offspring**: Extracts parental traits from live `Actor`s or base `TESNPC` records across `Vanilla` and `High Poly Head` topologies to synthesize family resemblances, stature, skin, hair, Man × Mer pointed ears, and iris inheritance.
+- **Young Children & Young-to-Adult Maturation (`mkid` & `mkid grow`)**: Synthesizes mortal young children (`AgeBracket::Child`) across Vanilla, Simple + TK, and RS Children ecosystems (including playable-child packs, Tier-2 chimera children with automatic child `TailBone01`–`TailBone05` splicing, and `TNG` child safety guards) and matures MORWHA or external young children into adults (`GrowUpMortal` / `MORWHA_GrowUpMortal`) while preserving identity and lineage.
+- **2-Tier Beast & Beast-Cross Chimeras**: Supports Tier-1 dominant-parent inheritance and Tier-2 native-race 4-map `.mrst` hybrid fur/scale skins + beast ears/horns/tails/slit-eyes/sharp-teeth across Humanoid/Mer × `{Khajiit, Argonian}` and `Khajiit × Argonian` pairings (cascading automatically `Tier 2 -> Tier 1` per lineage), with auto-detected body UV support (`CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla` F/M, `UBE 2.0`, `HIMBO`/`TNG`/`SOS`, and Vanilla/RS Children juvenile meshes).
 - **ESP-Less Mixed-Heritage Keywords & Lore Naming**: Pre-registers runtime `MORWHA_*` `BGSKeyword`s (`MORWHA_Group_*`, directional `MORWHA_Mix_<Base><Secondary>`, `MORWHA_Ancestry_*`, `MORWHA_Chimera_Tier*`, and `MORWHA_Heritage_*`) directly onto hydrated `TESNPC`s without touching `TESRace`.
 - **Commit-on-Save Persistence & Cross-Save GC**: Reserves persistent `DPF.esp` `TESNPC` slots via **Dynamic Persistent Forms REthinked (`DPF RE`)**, hydrates full appearance, classes, combat styles, outfits, AI flags, stats, perks, spells, and factions from `DynamicNPCRegistry.json`, and automatically garbage-collects unsaved or deleted-save slots so FormIDs never leak across playthroughs.
 - **Modder-Ready API**: Versioned zero-link C ABI (`MORWHA_PublicAPI.h` v1 via `GetProcAddress`) and native Papyrus / JSON bindings (`MORWHA.psc`) for consumer mods such as **M.A.R.A.S**, SkyrimNet world populators, and quest mods.
@@ -50,7 +51,7 @@ M.O.R.W.H.A is split into two archives so routine framework updates stay ~1 MB w
 2. **Install `M.O.R.W.H.A` (Core Framework)**:
    - Install `MORWHA_vX.Y.Z.zip` via Mod Organizer 2 or Vortex and enable it.
 3. **Install `M.O.R.W.H.A - Hybrid Skin Stencils` *(Recommended — for Tier-2 Beast Chimeras)***:
-   - Install `MORWHA_SkinStencils_v1.0.0.zip` as a **separate mod entry** in MO2 / Vortex alongside **XPMSSE** and **RaceMenu**.
+   - Install `MORWHA_SkinStencils_v1.1.0.zip` (`90` `.mrst` files: `62` adult + `28` young-child stencils) as a **separate mod entry** in MO2 / Vortex alongside **XPMSSE** and **RaceMenu**.
    - No FOMOD options are required: M.O.R.W.H.A automatically detects your active female (`CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla`, `UBE 2.0`) and male (`HIMBO`/`TNG`/`SOS`, `Vanilla`) body meshes from VFS at startup.
    - **Updating later**: When updating M.O.R.W.H.A to a newer version, you only need to update the small Core mod — leave `M.O.R.W.H.A - Hybrid Skin Stencils` installed as-is.
 4. **MO2 `Overwrite` / Runtime Output Tip**:
@@ -103,8 +104,13 @@ mspawn NordNord mature
 
 ### Handy Testing Utilities
 ```text
+mkid child                     ; Spawn young child offspring of Player + targeted NPC
+mkid grow                      ; Grow targeted young child (MORWHA or external) into an adult
 mspawn reroll                  ; Re-roll clicked MORWHA NPC in place (keeps sex & race)
+mspawn reroll makeup           ; Partial reroll: reroll only makeup (or jaw, eyes, hair, ears, horns, etc.)
+mspawn reroll parts            ; Print full list of supported partial-reroll part names
 mspawn reroll anyrace anysex   ; Re-roll clicked MORWHA NPC including parent race & sex
+mspawn set makeup 1.3          ; Adjust female makeup opacity live [0.0..2.0]
 mspawn status                  ; Print setup readiness, detected mods, and active settings
 mspawn reload                  ; Hot-reload MORWHA.ini in-game
 ```

@@ -1,7 +1,7 @@
 ---
 name: morwha-release
 description: >-
-  Prepare, bump, and verify a new M.O.R.W.H.A version release (vX.Y.Z or vX.Y.Z-alpha). Activate when asked to prepare a release, bump version numbers, generate or finalize CHANGELOG.md for a release, audit release readiness (MORWHA.dll, morwha_core.lib symbol hygiene, 62 .mrst stencils, Papyrus .pex, JSON/.jslot manifests, requirements), or prepare GitHub/Nexus release notes.
+  Prepare, bump, and verify a new M.O.R.W.H.A version release (vX.Y.Z or vX.Y.Z-alpha). Activate when asked to prepare a release, bump version numbers, generate or finalize CHANGELOG.md for a release, audit release readiness (MORWHA.dll, morwha_core.lib symbol hygiene, 90 .mrst stencils, Papyrus .pex, JSON/.jslot manifests, requirements), or prepare GitHub/Nexus release notes.
 ---
 
 # M.O.R.W.H.A Version Release Runbook
@@ -11,7 +11,7 @@ Use this workflow whenever preparing a new M.O.R.W.H.A release (`vX.Y.Z` or `vX.
 ## How M.O.R.W.H.A Releases Work
 
 - Pushing a `v*` tag (`.\tag-push.bat vX.Y.Z`) triggers [.github/workflows/release-zip.yml](../../../.github/workflows/release-zip.yml) on `ubuntu-latest` to package the lightweight **Core** archive (`MORWHA_vX.Y.Z.zip`, ~1 MB — `Scripts/` + `SKSE/`, excluding `SkinStencils/*`, `.pdb`, `.gitkeep`, `MORWHA.ini`, `DynamicNPCRegistry.json*`, and `GeneratedSkinCache.json*`).
-- Pushing a `stencils-*` tag (`.\tag-push.bat stencils-v1.0.0`) triggers [.github/workflows/stencils-release.yml](../../../.github/workflows/stencils-release.yml) on `ubuntu-latest` to package the separate **Hybrid Skin Stencils** asset pack (`MORWHA_SkinStencils_v1.0.0.zip`, `62` `.mrst` files) and optionally upload it to `NEXUSMODS_STENCILS_FILE_ID`.
+- Pushing a `stencils-*` tag (`.\tag-push.bat stencils-v1.1.0`) triggers [.github/workflows/stencils-release.yml](../../../.github/workflows/stencils-release.yml) on `ubuntu-latest` to package the separate **Hybrid Skin Stencils** asset pack (`MORWHA_SkinStencils_v1.1.0.zip`, `90` `.mrst` files: `62` adult + `28` young-child) and optionally upload it to `NEXUSMODS_STENCILS_FILE_ID`.
 - On a live tag push (or `workflow_dispatch` with `dry_run: false`), the workflow:
   1. Extracts the `## vX.Y.Z` section from `CHANGELOG.md` (or falls back to `"Automated release for vX.Y.Z"` if absent) and converts it to plain text for Nexus.
   2. Creates the GitHub Release with `MORWHA_vX.Y.Z.zip` attached (marking `alpha`/`beta`/`rc` tags as `prerelease: true`).
@@ -71,7 +71,7 @@ Re-run [prepare_release.ps1](./scripts/prepare_release.ps1) in audit mode:
 powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/morwha-release/scripts/prepare_release.ps1" -Version vX.Y.Z
 ```
 
-Confirm all automated checks report `[PASS]` (including `MORWHA.dll` SHA-256 parity, `morwha_core.lib` symbol hygiene, `62` `.mrst` stencils, `.pex` freshness, JSON/`.jslot` validity, and zero personal runtime cache/registry files inside `SKSE/`).
+Confirm all automated checks report `[PASS]` (including `MORWHA.dll` SHA-256 parity, `morwha_core.lib` symbol hygiene, `90` `.mrst` stencils, `.pex` freshness, JSON/`.jslot` validity, and zero personal runtime cache/registry files inside `SKSE/`).
 
 ### 6. Hand-off Checklist (Never Auto-Commit or Auto-Tag)
 

@@ -60,7 +60,7 @@ M.O.R.W.H.A inspects pooled Humanoid `kEyes` `.dds` textures at load time to det
 
 | Mod | Plugin & Assets | Behavior & Lineage Mapping |
 | :--- | :--- | :--- |
-| **M.O.R.W.H.A - Hybrid Skin Stencils** *(Companion Asset Pack)* | `MORWHA_SkinStencils_v1.0.0.zip` (`SKSE/Plugins/MORWHA/SkinStencils/*.mrst`) | Separate one-time asset download containing 90 pre-baked `.mrst` hybrid skin stencils (`62` adult + `28` young-child stencils across `fur_tabby`, `fur_spotted`, `lizard_pebble`, `lizard_keeled` for `Face`, `Body+Feet`, and `Hands` across `HPH`/Vanilla Adult Heads, Beast-Cross Heads, `CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla`, `UBE` Female + `HIMBO`/`SOS`, `Vanilla`/`TNG` Male body meshes, plus Vanilla/TK `1,211v` tangent-space and RS Children `996v` model-space child skins). Pre-generates & caches runtime `BGSTextureSet`s at game start (`kDataLoaded`) in `Data/Textures/Actors/Character/MORWHA/Generated/` — respecting native installed 1K/2K/4K resolution per map (`sGeneratedSkinResolution = auto`), verified in `<15 ms` on subsequent launches via `GeneratedSkinCache.json`, with zero spawn-time wait and zero SKEE `[Ovl0]` mesh duplication. |
+| **M.O.R.W.H.A - Hybrid Skin Stencils** *(Companion Asset Pack)* | `MORWHA_SkinStencils_v1.1.0.zip` (`SKSE/Plugins/MORWHA/SkinStencils/*.mrst`) | Separate one-time asset download containing 90 pre-baked `.mrst` hybrid skin stencils (`62` adult + `28` young-child stencils across `fur_tabby`, `fur_spotted`, `lizard_pebble`, `lizard_keeled` for `Face`, `Body+Feet`, and `Hands` across `HPH`/Vanilla Adult Heads, Beast-Cross Heads, `CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla`, `UBE` Female + `HIMBO`/`SOS`, `Vanilla`/`TNG` Male body meshes, plus Vanilla/TK `1,211v` tangent-space and RS Children `996v` model-space child skins). Pre-generates & caches runtime `BGSTextureSet`s at game start (`kDataLoaded`) in `Data/Textures/Actors/Character/MORWHA/Generated/` — respecting native installed 1K/2K/4K resolution per map (`sGeneratedSkinResolution = auto`), verified in `<15 ms` on subsequent launches via `GeneratedSkinCache.json`, with zero spawn-time wait and zero SKEE `[Ovl0]` mesh duplication. |
 
 ### G. Young Children (`AgeBracket::Child` / `mkid` — Optional Child Overhauls & Race Packs)
 
@@ -78,8 +78,11 @@ M.O.R.W.H.A supports **Vanilla**, **Simple Children + TK Children**, and **RS Ch
 
 If no mod in your load order (nor MO2's `Overwrite`) already provides `Data/SKSE/Plugins/MORWHA/MORWHA.ini`, M.O.R.W.H.A automatically creates a commented default configuration file on startup into **MO2 `Overwrite\SKSE\Plugins\MORWHA\MORWHA.ini`**. Edits to `MORWHA.ini` can be hot-reloaded in-game via `mspawn reload` without restarting Skyrim.
 
-### `[General]` & `[Chimeras]`
+### `[General]`, `[Makeup]` & `[Chimeras]`
 - **`[General]`**: `bAllowSupernaturalEyes` (`false`), `bAllowScars` (`true`), `fOffspringScarChance` (`0.02`), `fDefaultScarChance` (`0.04`).
+- **`[Makeup]`**:
+  - `fFemaleMakeupIntensity` (`1.0` default; `[0.0..2.0]`) — master opacity multiplier for procedural adult humanoid female makeup (`0.0` disables all female makeup; `1.5`–`2.0` increases glam intensity). Also adjustable live via `mspawn set makeup <0.0..2.0>`.
+  - `fLipOpacityScale`, `fEyelinerOpacityScale`, `fBlushOpacityScale`, `fEyeshadowOpacityScale` (`1.0` default each; `[0.0..2.0]`) — per-layer opacity multipliers (`0.0` disables that specific layer).
 - **`[Chimeras]`**:
   - `sBeastChimeraTier` (`tier2` default; accepts `off`/`0`, `tier1`/`1`, `tier2`/`2`; cascades automatically `tier2 -> tier1` per lineage and sex).
   - `bEnableGeneratedHybridSkins` (`true` default; pre-generates & caches 4-map `.mrst` hybrid skins at `kDataLoaded`).
