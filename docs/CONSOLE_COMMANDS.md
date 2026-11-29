@@ -24,8 +24,9 @@ Complete reference for the in-game Skyrim Special Edition / Anniversary Edition 
 | `mspawn rel [args...]` | Spawn 1-donor genetic relative | Uses selected / crosshair Actor (else Player), random sex (50/50), donor's race, named `"Relative Mortal"`, spawns at Player |
 | `mspawn child [args...]` | Spawn 2-donor genetic offspring | Uses Player + selected / crosshair Actor, random sex (50/50), 50/50 parent race, named `"Offspring Mortal"`, spawns at Player |
 | `mspawn <RaceARaceB> [age]` | Spawn 6-NPC (3M + 3F) dynamic pair batch | Combines **any** two loaded playable races or aliases (`NordOrc`, `OrcNord`, `ImperialBreton`, `AltmerKhajiit`, `NordNord`, `nord-dunmer`, etc.), pulling a fresh random Male + Female NPC donor pair from `(Race, Sex)` pools for each of the 6 children |
-| `mspawn reroll [args...]` | Reroll existing MORWHA mortal in-place | Targets selected / crosshair Actor; locks current **Sex**, **Race**, and **Name**; draws new seed from stored donor(s) |
-| `mspawn set [setting] [value]` | Inspect or update runtime synthesis flags | Prints current `super_eyes`, `scars`, `chimera_tier`, and Tier-2 lineage feature flags if called with no/incomplete args |
+| `mspawn reroll [args...]` | Full or partial in-place appearance reroll | Targets selected / crosshair Actor; locks **Sex**, **Race**, and **Name**; pass part names (`makeup`, `jaw`, `eyes`, `ears`, `horns`, `cat ears`, etc.) to reroll only those parts (`mspawn reroll parts` lists all) |
+| `mkid grow [args...]` / `mspawn grow [args...]` | Grow young child into adult | Targets selected / crosshair young child (MORWHA or external Vanilla/RS Children/TKAA/FMR/BF); reuses stored seed/parents on MORWHA kids (default `replace`), or extrapolates observable skin/hair/iris/race + optional parents on external kids (default `keep` side-by-side preview) |
+| `mspawn set [setting] [value]` | Inspect or update runtime synthesis flags | Prints current `super_eyes`, `scars`, `makeup`, `chimera_tier`, and Tier-2 lineage feature flags if called with no/incomplete args |
 | `mspawn reload` | Hot-reload `MORWHA.ini` from VFS | Re-reads `Data/SKSE/Plugins/MORWHA/MORWHA.ini` (or creates it in MO2 `Overwrite` if absent) and updates active settings |
 | `mspawn gc` | Garbage-collect orphaned NPC slots | Scans `.ess`-paired `.skse` co-saves and active session links, releasing uncommitted & unreferenced `DPF.esp` / registry slots |
 | `mspawn status` | Print plugin & integration readiness | Displays version, ready state, `DPF.esp`, `FaceGenFixes.dll`, `hdtSMP64.dll`, spec/uncommitted/link counts, active settings, and detected beast accessory mods |
@@ -183,48 +184,89 @@ mspawn child 0001A697 0001C19E "Heir"
 
 ---
 
-### 4.4 `mspawn reroll` — In-Place Appearance Reroll
-Re-synthesizes an already-spawned MORWHA mortal **in-place** from its stored donor provenance, re-hydrates its `DPF.esp` `TESNPC` record, atomically updates `Data/SKSE/Plugins/MORWHA/DynamicNPCRegistry.json`, updates its `'MRWH'` co-save link with the new seed, and refreshes live 3D on the SKSE main task thread (`SwitchRace` if race changed + `DoReset3D(true)` + `Mortal3dSyncService::QueueActor3dSync`).
+### 4.4 `mspawn reroll` — Full or Partial In-Place Appearance Reroll
+Re-synthesizes an already-spawned MORWHA mortal **in-place** (either full appearance or targeted parts only) from its stored donor provenance, re-hydrates its `DPF.esp` `TESNPC` record, atomically updates `Data/SKSE/Plugins/MORWHA/DynamicNPCRegistry.json`, updates its `'MRWH'` co-save link, and refreshes live 3D on the SKSE main task thread (`SwitchRace` if race changed + `DoReset3D(true)` + `Mortal3dSyncService::QueueActor3dSync`).
 
 **Syntax:**
 ```text
-mspawn reroll [actor] [anyrace|rerollrace|Race] [female|male|anysex|randomsex] ["Name"]
+mspawn reroll [actor] [anyrace|rerollrace|Race] [female|male|anysex|randomsex] [age] ["Name"]
+mspawn reroll [actor] <part1> [part2...]
+mspawn reroll parts
 ```
-*(Maximum of 3 trailing arguments after `reroll`, in any order.)*
+*(Up to 5 trailing arguments after `reroll`, in any order. Parts can also be combined inside a single comma/plus-separated argument such as `eyes,jaw,makeup` or natural 2-word phrases such as `cat ears`, `hair color`, `eye shape`, `pointed ears`.)*
 
 **Token Precedence Per Argument:**
-`anyrace`/`rerollrace` -> `anysex`/`randomsex` -> `TryParseSex` -> `TryParseActorToken` -> `FindRaceByToken` -> `"Name"`.
+2-word part phrase (`cat ears`, `hair color`, etc.) -> single/comma-separated part token -> `anyrace`/`rerollrace` -> `anysex`/`randomsex` -> `TryParseSex` -> `TryParseAgeBracket` -> `TryParseActorToken` -> `FindRaceByToken` -> `"Name"`.
+
+**Supported Partial Reroll Parts:**
+- **Face shape** *(transplanted from donor-faithful synthesis + orbital/oral clearance re-checked)*: `face` (all 7 clusters), `eyes` (`eye_shape` + `eye_color`), `eye_shape`, `nose`, `brows` (`brow_style` + `brow_shape`), `brow_shape`, `mouth`, `cheeks`, `jaw`, `chin`, `jawchin`
+- **Head parts & colors**: `hair`, `hair_color`, `eye_color` (`iris`), `brow_style`, `beard` (`facial_hair`), `scars`, `skin` (`skin_color` / `skin_tone`), `complexion` (`freckles`)
+- **Female makeup** *(re-synthesized directly against the NPC's active skin & hair colors using current `[Makeup]` INI / `mspawn set makeup` multipliers)*: `makeup` (all 4 layers), `lips` (`lipstick`), `eyeliner` (`liner`), `blush`, `eyeshadow` (`shadow`)
+- **Mixed-heritage & Chimera**: `ears` (rolls `pointed_ears` on Man×Mer or `cat_ears` on Khajiit chimeras), `pointed_ears` (`elf_ears` — persists independent `earMorphSeed`), `cat_ears` (`cat ears`), `horns`, `teeth` (`fangs`), `tail`, `hybrid_skin` (`fur` / `scales`), `chimera` (all 5 chimera traits)
+- **Other**: `body` (`height` / `weight`), `voice`
 
 **Defaults & Special Flags:**
 - **Target**: Explicit `<actor>` token if passed; otherwise console-selected or crosshair `Actor`. Must be an active MORWHA mortal tracked in the current save (`mspawn list`).
-- **Locked Defaults**: When omitted, **Sex**, **Race**, and **Name** remain locked to the mortal's current values while rolling a brand-new `Seed64`.
+- **Locked Defaults**: When omitted, **Sex**, **Race**, **Age**, and **Name** remain locked to the mortal's current values.
+- **No Mixing Partial + Race/Sex/Age**: Partial part rerolls cannot be combined with race/sex/age overrides in the same call; reroll race/sex/age first, then tweak individual parts.
 - **Race Unlock (`anyrace` / `rerollrace`)**: Re-rolls race from the stored donor race(s) instead of keeping the current race locked (primarily useful for cross-race 2-donor offspring). Overridden if an explicit `<Race>` is also passed.
 - **Sex Unlock (`anysex` / `randomsex`)**: Re-rolls sex 50/50 from the new seed instead of keeping the current sex locked.
 
 **Examples:**
 ```text
 mspawn reroll
-mspawn reroll FF000805
+mspawn reroll makeup
+mspawn reroll jaw chin
+mspawn reroll cat ears
+mspawn reroll FF000805 eyes,hair,makeup
+mspawn reroll FF000805 pointed ears
+mspawn reroll FF000805 horns
 mspawn reroll FF000805 anyrace
 mspawn reroll FF000805 Nord female "Freya"
-mspawn reroll anysex anyrace
+mspawn reroll parts
 ```
 
 ---
 
-### 4.5 `mspawn set` — Runtime Synthesis Toggles
+### 4.5 `mkid grow` / `mspawn grow` — Grow Young Child Into Adult
+Extrapolates an existing young child (`Actor` or static `TESNPC` FormID) plus `0`, `1`, or `2` optional adult parents into an adult mortal (`YoungAdult`, `Mature`, `MiddleAged`, or `Elder`).
+
+- **MORWHA-spawned `mkid` children**: Automatically reuses the child's stored `seed`, stored parents, ancestry stem (reverse-mapped to playable adult `TESRace`), skin/hair/iris identity, mixed-heritage/chimera traits, and custom factions/perks/spells while stripping vanilla child defaults (`Child` class, `ChildOutfit01`–`05`, `MaleChild`/`FemaleChild` voice, `TNG_Ignored`/`TNG_Excluded`). Defaults to **`replace`** (in-place DPF slot upgrade); pass **`keep`** to spawn side-by-side beside the young child.
+- **External young children (Vanilla orphans like Lucia/Sofie/Blaise/Alesan, RS Children, TKAA, FMR, Beeing Female)**: Extracts observable race stem, sex, calibrated skin/hair color, decoded eye iris, weight, and stature, synthesizing adult 3D geometry from `0`, `1`, or `2` supplied parents pinned to the child's visible traits. Defaults to **`keep`** (safe side-by-side preview); pass **`replace`** to disable the young child ref (`SetDelete(true)` is only called on dynamic `0xFFxxxxxx` refs, never on plugin-placed vanilla refs).
+
+**Syntax:**
+```text
+mkid grow [childHex] [parentA] [parentB] [young|mature|middle|elder] [keep|replace] [Race] ["Name"]
+mspawn grow [childHex] [parentA] [parentB] [young|mature|middle|elder] [keep|replace] [Race] ["Name"]
+```
+*(Up to 5 trailing arguments after `grow` / `growup`, in any order. When aiming at a child and supplying 1–2 adult actor tokens, the aimed actor is treated as the child and the tokens as `parentA`/`parentB`.)*
+
+**Examples:**
+```text
+mkid grow
+mkid grow keep
+mkid grow elder "Elder Sofie"
+mkid grow player 0001A69A
+mkid grow 0003F522 14 0001A69A replace
+```
+
+---
+
+### 4.6 `mspawn set` — Runtime Synthesis Toggles
 Inspects or modifies session synthesis flags (`App::SynthesisCoordinator` settings). Works from the Main Menu as well as in-game.
 
 **Syntax:**
 ```text
 mspawn set
 mspawn set <super_eyes|scars> <on|off|true|false|1|0|yes|no>
+mspawn set makeup <0.0..2.0>
 mspawn set chimera_tier <off|0|1|tier1|2|tier2>
 ```
 
 **Available Keys:**
 - `super_eyes`: Controls `allowSupernaturalEyes` (default `off`). When `off`, emissive/supernatural eyes are filtered from procedural synthesis and unprompted inheritance unless needed structurally.
-- `scars`: Controls `allowScars` (default `off`). When `off`, scar headpart overlays are excluded from generated specs.
+- `scars`: Controls `allowScars` (default `on`). When `off`, scar headpart overlays are excluded from generated specs.
+- `makeup` *(aliases: `makeup_intensity`, `female_makeup`)*: Controls `fFemaleMakeupIntensity` (`0.0..2.0`, default `1.0`). Sets the master opacity multiplier for skin-harmonized adult female makeup (`0.0` disables makeup; individual `fLipOpacityScale`, `fEyelinerOpacityScale`, `fBlushOpacityScale`, and `fEyeshadowOpacityScale` multipliers live under `[Makeup]` in `MORWHA.ini`).
 - `chimera_tier`: Controls `beastChimeraTier` (default `tier2`, cascading `Tier 2 -> Tier 1` per lineage and sex when hybrid skins/accessories are disabled).
   - `off` / `0` / `disabled`: Single-parent isolation for Humanoid/Mer × Beast pairings.
   - `1` / `tier1` / `on`: Tier 1 no-requirement Beast Chimeras (50/50 dominant parent race + single-parent dominant inheritance from the matching-race parent).
@@ -243,7 +285,7 @@ mspawn set chimera_tier off
 
 ---
 
-### 4.6 `mspawn reload` — Hot-Reload `MORWHA.ini`
+### 4.7 `mspawn reload` — Hot-Reload `MORWHA.ini`
 Re-reads `Data/SKSE/Plugins/MORWHA/MORWHA.ini` (creating the commented default file in MO2 `Overwrite` if absent from all mods) and refreshes all runtime settings including `[Chimeras]` and `[ChimeraTier2.*]` feature toggles (`bEnableHybridSkin`, `bMatchTailColor`, `bMatchHornColor`). Works from the Main Menu as well as in-game.
 
 **Syntax:**
@@ -253,7 +295,7 @@ mspawn reload
 
 ---
 
-### 4.7 `mspawn gc` — Registry & DPF Slot Garbage Collection
+### 4.8 `mspawn gc` — Registry & DPF Slot Garbage Collection
 Scans all `.ess`-paired `.skse` co-saves in `<My Games>/Skyrim Special Edition/<sLocalSavePath>` and `Saves/` for `'MRWH'` `'LNKS'` records, retains all slots active in the current session or referenced by any save on disk (including transitive `donorASlotKey` / `donorBSlotKey` ancestors), releases orphaned `DPF.esp` FormIDs via `DPF::ReleaseByOwnerKey` (or `DPF::ReleaseOwner("MORWHA")` when zero live slots remain), and rewrites `DynamicNPCRegistry.json`. Works from both the Main Menu and in-game; fails closed on co-save read/parse errors.
 
 **Syntax:**
@@ -263,7 +305,7 @@ mspawn gc
 
 ---
 
-### 4.8 `mspawn status` — System & Dependency Diagnostics
+### 4.9 `mspawn status` — System & Dependency Diagnostics
 Prints plugin initialization state, soft/hard dependency detection, loaded registry specs (total and uncommitted), active co-save links, synthesis toggle states, and soft-detected third-party chimera race mod presence.
 
 **Syntax:**
@@ -278,7 +320,7 @@ MORWHA Status: version=0.1.0, ready=yes, DPF.esp=ready, FaceGenFixes.dll=loaded,
 
 ---
 
-### 4.9 `mspawn list` — Inspect Active Save Links
+### 4.10 `mspawn list` — Inspect Active Save Links
 Lists every MORWHA-spawned mortal currently tracked in this playthrough's `'MRWH'` co-save (`GetActiveLinksSnapshot()`). Useful for grabbing runtime `FFxxxxxx` actor FormIDs and verifying stored donor IDs before calling `mspawn reroll` or `prid`.
 
 **Syntax:**
@@ -298,7 +340,7 @@ mspawn list
 
 ---
 
-### 4.10 `mspawn diag` — Export Self-Contained Diagnostic Bundle (`.zip`)
+### 4.11 `mspawn diag` — Export Self-Contained Diagnostic Bundle (`.zip`)
 Packages a compact `< 2 MB` `.zip` archive under `Data/SKSE/Plugins/MORWHA/Diagnostics/` (MO2 `Overwrite` / Vortex `Data/`) for bug reports across custom modlists without copying full-resolution third-party textures:
 - `summary.json`, `environment/load_order.json`, and `environment/hybrid_skin_service.json` (loaded SKSE `.dll` modules, plugin load order, settings, active `'MRWH'` links, and discovered base skin paths / UV families).
 - `actor_records.json`, `actor_registry_spec.json`, and `actor_3d_scene.json` (selected `Actor` + `TESNPC` + `donorA`/`donorB` forms, `skin` `ARMO`/`ARMA`s, `headParts`, `SKEE` `NiOverride` texture overrides, live `BSLightingShaderProperty` parameters, and GPU-bound `NiSourceTexture` slots).
@@ -315,7 +357,7 @@ mspawn bundle [actorHex|player]
 
 ---
 
-### 4.11 `mspawn help` / `mspawn ?` — Usage Summary
+### 4.12 `mspawn help` / `mspawn ?` — Usage Summary
 Prints a concise command cheatsheet directly to the in-game console.
 
 **Syntax:**

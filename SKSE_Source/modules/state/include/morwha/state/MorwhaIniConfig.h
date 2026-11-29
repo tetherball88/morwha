@@ -67,6 +67,16 @@ namespace MORWHA::State {
         bool operator==(const ChimeraLineageFeatureConfig&) const noexcept = default;
     };
 
+    struct FemaleMakeupIniConfig {
+        float intensity{ 1.0f };             // [0.0..2.0], 0.0 disables procedural female makeup
+        float lipOpacityScale{ 1.0f };       // [0.0..2.0]
+        float eyelinerOpacityScale{ 1.0f };  // [0.0..2.0]
+        float blushOpacityScale{ 1.0f };     // [0.0..2.0]
+        float eyeshadowOpacityScale{ 1.0f }; // [0.0..2.0]
+
+        bool operator==(const FemaleMakeupIniConfig&) const noexcept = default;
+    };
+
     [[nodiscard]] ChimeraLineageFeatureConfig MakeDefaultKhajiitTier2Config();
     [[nodiscard]] ChimeraLineageFeatureConfig MakeDefaultArgonianTier2Config();
 
@@ -75,6 +85,7 @@ namespace MORWHA::State {
         bool allowScars{ true };
         float offspringScarChance{ 0.02f };
         float defaultScarChance{ 0.04f };
+        FemaleMakeupIniConfig makeup{};
         IniChimeraTier beastChimeraTier{ IniChimeraTier::Tier2EquippedParts };
         bool enableGeneratedHybridSkins{ true };
         GeneratedSkinResolution generatedSkinResolution{ GeneratedSkinResolution::Auto };

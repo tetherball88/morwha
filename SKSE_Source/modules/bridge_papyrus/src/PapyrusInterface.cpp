@@ -3,6 +3,7 @@
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/engine/EngineLogging.h"
 
+#include <cctype>
 #include <string>
 #include <string_view>
 
@@ -108,6 +109,64 @@ namespace MORWHA::Bridge::Papyrus {
                 patchJson.c_str() ? std::string_view(patchJson.c_str()) : std::string_view{});
         }
 
+        RE::Actor* GrowUpMortal(
+            RE::StaticFunctionTag*,
+            RE::Actor* childActor,
+            RE::Actor* anchor,
+            RE::Actor* parentA,
+            RE::Actor* parentB,
+            RE::BSFixedString ageBracketStr,
+            bool replaceChild) {
+            auto eqCi = [](std::string_view a, std::string_view b) noexcept {
+                if (a.size() != b.size()) {
+                    return false;
+                }
+                for (std::size_t i = 0u; i < a.size(); ++i) {
+                    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                        std::tolower(static_cast<unsigned char>(b[i]))) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            Foundation::AgeBracket age = Foundation::AgeBracket::YoungAdult;
+            const std::string_view rawAge =
+                ageBracketStr.c_str() ? std::string_view(ageBracketStr.c_str()) : std::string_view{};
+            if (!rawAge.empty()) {
+                if (eqCi(rawAge, "Mature") || eqCi(rawAge, "adult")) {
+                    age = Foundation::AgeBracket::Mature;
+                } else if (eqCi(rawAge, "MiddleAged") || eqCi(rawAge, "middle_aged") || eqCi(rawAge, "middle")) {
+                    age = Foundation::AgeBracket::MiddleAged;
+                } else if (eqCi(rawAge, "Elder") || eqCi(rawAge, "old")) {
+                    age = Foundation::AgeBracket::Elder;
+                } else if (eqCi(rawAge, "Child") || eqCi(rawAge, "kid")) {
+                    MORWHA_LOG_ERROR("MORWHA.GrowUpMortal: Target ageBracket cannot be Child");
+                    return nullptr;
+                }
+            }
+
+            App::MortalGrowUpRequest req{};
+            req.childForm = childActor;
+            req.anchor = anchor;
+            req.parentA = parentA;
+            req.parentB = parentB;
+            req.ageBracket = age;
+            req.replaceChild = replaceChild;
+            return App::SynthesisCoordinator::GetSingleton().GrowUpMortal(req).actor;
+        }
+
+        RE::Actor* GrowUpMortalJson(
+            RE::StaticFunctionTag*,
+            RE::Actor* childActor,
+            RE::Actor* anchor,
+            RE::BSFixedString optionsJson) {
+            return App::SynthesisCoordinator::GetSingleton().GrowUpMortalJson(
+                childActor,
+                anchor,
+                optionsJson.c_str() ? std::string_view(optionsJson.c_str()) : std::string_view{});
+        }
+
         std::string GetMortalHeritageJson(
             RE::StaticFunctionTag*,
             RE::Actor* targetActor) {
@@ -130,6 +189,8 @@ namespace MORWHA::Bridge::Papyrus {
         vm->RegisterFunction("RerollMortal", kScriptClassName, RerollMortal, false);
         vm->RegisterFunction("SpawnMortalJson", kScriptClassName, SpawnMortalJson, false);
         vm->RegisterFunction("UpdateMortalJson", kScriptClassName, UpdateMortalJson, false);
+        vm->RegisterFunction("GrowUpMortal", kScriptClassName, GrowUpMortal, false);
+        vm->RegisterFunction("GrowUpMortalJson", kScriptClassName, GrowUpMortalJson, false);
         vm->RegisterFunction("GetMortalHeritageJson", kScriptClassName, GetMortalHeritageJson, false);
 
         MORWHA_LOG_INFO("Registered MORWHA Papyrus native functions");

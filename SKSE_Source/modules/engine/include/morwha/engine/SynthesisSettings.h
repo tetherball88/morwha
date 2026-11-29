@@ -10,6 +10,7 @@ namespace MORWHA::Engine {
         bool allowScars{ true };
         float offspringScarChance{ 0.02f };
         float defaultScarChance{ 0.04f };
+        State::FemaleMakeupIniConfig makeup{};
         Core::BeastChimeraTier beastChimeraTier{
             Core::BeastChimeraTier::Tier2EquippedParts
         };
@@ -41,6 +42,7 @@ namespace MORWHA::Engine {
         out.allowScars = ini.allowScars;
         out.offspringScarChance = ini.offspringScarChance;
         out.defaultScarChance = ini.defaultScarChance;
+        out.makeup = ini.makeup;
         out.beastChimeraTier = ToDomainChimeraTier(ini.beastChimeraTier);
         out.enableGeneratedHybridSkins = ini.enableGeneratedHybridSkins;
         out.generatedSkinResolution = ini.generatedSkinResolution;

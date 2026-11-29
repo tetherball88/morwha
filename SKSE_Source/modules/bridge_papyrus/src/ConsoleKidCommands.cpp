@@ -1,5 +1,6 @@
 #include "morwha/bridge_papyrus/ConsoleKidCommands.h"
 
+#include "ConsoleGrowCommand.h"
 #include "ConsoleRacePairSpawner.h"
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/engine/ChildRaceCatalog.h"
@@ -149,6 +150,7 @@ namespace MORWHA::Bridge::Papyrus {
             PrintKidConsoleLine("  mkid [female|male] [Race] [\"Name\"]                  -> Spawn 0-donor young child");
             PrintKidConsoleLine("  mkid rel [actorHex|player] [sex] [Race] [\"Name\"]    -> Spawn 1-donor relative child");
             PrintKidConsoleLine("  mkid child [parentA] [parentB] [sex] [Race] [\"Name\"] -> Spawn 2-donor young child");
+            PrintKidConsoleLine("  mkid grow [childHex] [parentA] [parentB] [age] [keep|replace] [Race] [\"Name\"] -> Grow child into adult");
             PrintKidConsoleLine("  mkid <RaceARaceB>                                    -> Spawn 3M + 3F young children (e.g. NordNord, NordAltmer, NordKhajiit)");
             PrintKidConsoleLine("  mkid status                                          -> Show installed child race packs, .tri regime & tail/skin readiness");
             PrintKidConsoleLine("  (Tip: 'mspawn reroll', 'mspawn list', and 'mspawn diag' work on spawned children too!)");
@@ -257,6 +259,12 @@ namespace MORWHA::Bridge::Papyrus {
             }
 
             if (TryExecuteRacePairBatchSpawn(arg1, Foundation::AgeBracket::Child, player)) {
+                return true;
+            }
+
+            if (KidEqualsIgnoreCase(arg1, "grow") || KidEqualsIgnoreCase(arg1, "growup")) {
+                ExecuteGrowUpConsoleSubcommand(
+                    a_thisObj, std::array<std::string_view, 5>{ arg2, arg3, arg4, arg5, arg6 });
                 return true;
             }
 

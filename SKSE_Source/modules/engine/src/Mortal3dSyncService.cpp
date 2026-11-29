@@ -24,6 +24,28 @@ namespace MORWHA::Engine {
         constexpr std::int64_t kPollIntervalMs = 100;
         constexpr const char* kEarMorphMarkerKey = "MORWHA_EarMorph";
 
+        [[nodiscard]] RE::BSFaceGenBaseMorphExtraData* FindFaceGenBaseMorphData(
+            const RE::NiAVObject* obj) noexcept {
+            if (!obj) {
+                return nullptr;
+            }
+            // Creation Engine stores BSFaceGenBaseMorphExtraData under key "FOD" (FaceGen Original Data).
+            if (auto* byName = obj->GetExtraData("FOD")) {
+                if (auto* typed = netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(byName)) {
+                    return typed;
+                }
+            }
+            const std::uint16_t count = obj->GetExtraDataSize();
+            for (std::uint16_t i = 0u; i < count; ++i) {
+                if (auto* ed = obj->GetExtraDataAt(i)) {
+                    if (auto* typed = netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(ed)) {
+                        return typed;
+                    }
+                }
+            }
+            return nullptr;
+        }
+
         void ApplyActorEarMorphIfNeeded(
             RE::TESNPC* npc,
             RE::BSFaceGenNiNode* faceNode,
@@ -59,7 +81,7 @@ namespace MORWHA::Engine {
                     [&](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
                         if (auto* dyn = geom ? geom->AsDynamicTriShape() : nullptr) {
                             if (dyn->GetTrishapeRuntimeData().vertexCount == expectedVerts &&
-                                dyn->GetExtraData<RE::BSFaceGenBaseMorphExtraData>("FGBM") != nullptr) {
+                                FindFaceGenBaseMorphData(dyn) != nullptr) {
                                 headDyn = dyn;
                                 return RE::BSVisit::BSVisitControl::kStop;
                             }
@@ -72,9 +94,11 @@ namespace MORWHA::Engine {
                 return;
             }
 
-            bool appliedAny = false;
-            if (auto* fgbm = headDyn->GetExtraData<RE::BSFaceGenBaseMorphExtraData>("FGBM");
-                fgbm && fgbm->vertexData && fgbm->modelVertexCount == expectedVerts) {
+            bool appliedFgbm = false;
+            bool appliedDyn = false;
+            auto* fgbm = FindFaceGenBaseMorphData(headDyn);
+            if (fgbm && fgbm->vertexData && fgbm->modelVertexCount >= expectedVerts &&
+                (fgbm->modelVertexCount == expectedVerts || fgbm->vertexCount == expectedVerts)) {
                 for (std::uint32_t v = 0u; v < expectedVerts; ++v) {
                     const float dx = earDeltas[static_cast<std::size_t>(v) * 3u + 0u];
                     const float dy = earDeltas[static_cast<std::size_t>(v) * 3u + 1u];
@@ -83,7 +107,7 @@ namespace MORWHA::Engine {
                         fgbm->vertexData[v].x += dx;
                         fgbm->vertexData[v].y += dy;
                         fgbm->vertexData[v].z += dz;
-                        appliedAny = true;
+                        appliedFgbm = true;
                     }
                 }
             }
@@ -102,20 +126,31 @@ namespace MORWHA::Engine {
                             rawFloats[static_cast<std::size_t>(v) * 4u + 0u] += dx;
                             rawFloats[static_cast<std::size_t>(v) * 4u + 1u] += dy;
                             rawFloats[static_cast<std::size_t>(v) * 4u + 2u] += dz;
-                            appliedAny = true;
+                            appliedDyn = true;
                         }
                     }
                     dynData.frameCount = 0u;
                 }
             }
 
-            if (appliedAny) {
-                if (auto& anim = faceNode->GetRuntimeData().animationData; anim) {
-                    anim->unk217 = true;
+            if (appliedFgbm || appliedDyn) {
+                if (appliedFgbm) {
+                    if (auto& anim = faceNode->GetRuntimeData().animationData; anim) {
+                        anim->unk217 = true;
+                    }
                 }
                 if (auto* marker = RE::NiBooleanExtraData::Create(kEarMorphMarkerKey, true)) {
                     (void)headDyn->AddExtraData(marker);
                 }
+                MORWHA_LOG_INFO(
+                    "Mortal3dSyncService: Applied ear morph on '{}' for base {:08X} (verts={}, fod={}, dyn={}, fodCounts=({}/{}))",
+                    headDyn->name.c_str() ? headDyn->name.c_str() : "",
+                    npc->GetFormID(),
+                    expectedVerts,
+                    appliedFgbm,
+                    appliedDyn,
+                    fgbm ? fgbm->modelVertexCount : 0u,
+                    fgbm ? fgbm->vertexCount : 0u);
             }
         }
     }  // namespace

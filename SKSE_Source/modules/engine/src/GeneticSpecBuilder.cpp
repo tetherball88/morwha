@@ -123,6 +123,34 @@ namespace MORWHA::Engine {
 
     namespace Detail {
 
+        const RE::TESRace::FaceRelatedData::TintAsset* SelectRaceTintAssetForMakeup(
+            const RE::TESRace::FaceRelatedData* faceRelated,
+            State::TintSemanticType semanticType,
+            std::uint32_t styleRoll) {
+            if (!faceRelated || !faceRelated->tintMasks) {
+                return nullptr;
+            }
+            const auto targetType = static_cast<std::uint8_t>(semanticType);
+            std::vector<const RE::TESRace::FaceRelatedData::TintAsset*> textured;
+            std::vector<const RE::TESRace::FaceRelatedData::TintAsset*> fallback;
+            for (const auto* asset : *faceRelated->tintMasks) {
+                if (!asset || asset->texture.skinTone.underlying() != targetType) {
+                    continue;
+                }
+                const char* texPath = asset->texture.file.textureName.c_str();
+                if (texPath && texPath[0] != '\0') {
+                    textured.push_back(asset);
+                } else {
+                    fallback.push_back(asset);
+                }
+            }
+            const auto& pool = !textured.empty() ? textured : fallback;
+            if (pool.empty()) {
+                return nullptr;
+            }
+            return pool[static_cast<std::size_t>(styleRoll) % pool.size()];
+        }
+
         float ResolveRaceSexHeight(const RE::TESRace* race, Foundation::Sex sex) noexcept {
             if (!race) {
                 return 1.0f;
@@ -502,39 +530,49 @@ namespace MORWHA::Engine {
                     optionalSecondaryDonor,
                     seed)) {
                 if (!isChildSpec && targetSex == Foundation::Sex::Female) {
-                    auto addSoftTint = [&](State::TintSemanticType semType,
-                                           Foundation::RgbColor fallbackColor,
-                                           std::uint16_t minAlpha,
-                                           std::uint16_t maxAlpha) {
-                        const auto* asset =
-                            FindRaceTintAsset(faceRelated, semType, State::kUnsetExplicitTintIndex);
+                    const Core::FemaleMakeupConfig makeupCfg{
+                        .masterIntensity = settings.makeup.intensity,
+                        .lipScale = settings.makeup.lipOpacityScale,
+                        .eyelinerScale = settings.makeup.eyelinerOpacityScale,
+                        .blushScale = settings.makeup.blushOpacityScale,
+                        .eyeshadowScale = settings.makeup.eyeshadowOpacityScale
+                    };
+                    const auto plan = Core::SynthesizeFemaleMakeup(
+                        spec.skinColor,
+                        spec.hairColor,
+                        effectiveAge,
+                        makeupCfg,
+                        seed);
+                    auto appendMakeupLayer = [&](State::TintSemanticType semType,
+                                                 const Core::FemaleMakeupLayerOutput& layer) {
+                        if (layer.alpha == 0u) {
+                            return;
+                        }
+                        const auto* asset = SelectRaceTintAssetForMakeup(
+                            faceRelated, semType, layer.styleRoll);
                         if (!asset) {
                             return;
                         }
-                        Foundation::RgbColor picked = fallbackColor;
-                        if (!asset->presets.colors.empty()) {
-                            std::vector<Foundation::RgbColor> swatches;
-                            for (const auto* col : asset->presets.colors) {
-                                if (col) {
-                                    swatches.push_back(ToRgbColor(col->color));
-                                }
-                            }
-                            if (!swatches.empty()) {
-                                std::uniform_int_distribution<std::size_t> d(0, swatches.size() - 1);
-                                picked = swatches[d(rng)];
-                            }
-                        }
-                        std::uniform_int_distribution<int> alphaDist(minAlpha, maxAlpha);
                         spec.tintLayers.push_back(State::TintLayerSpec{
                             .semanticType = semType,
                             .explicitTintIndex = asset->texture.index,
-                            .color = picked,
-                            .interpolationValue = static_cast<std::uint16_t>(alphaDist(rng))
+                            .color = layer.color,
+                            .interpolationValue = layer.alpha
                         });
                     };
-                    addSoftTint(State::TintSemanticType::LipColor, Foundation::RgbColor{ 140, 62, 68 }, 14, 22);
-                    addSoftTint(State::TintSemanticType::CheekColor, Foundation::RgbColor{ 164, 82, 86 }, 10, 16);
-                    addSoftTint(State::TintSemanticType::Eyeliner, Foundation::RgbColor{ 32, 26, 26 }, 12, 18);
+                    // Layer order: blush -> eyeshadow -> eyeliner (on top of shadow) -> lips.
+                    appendMakeupLayer(State::TintSemanticType::CheekColor, plan.blush);
+                    appendMakeupLayer(State::TintSemanticType::EyeSocketUpper, plan.eyeshadow);
+                    appendMakeupLayer(State::TintSemanticType::Eyeliner, plan.eyeliner);
+                    appendMakeupLayer(State::TintSemanticType::LipColor, plan.lip);
+                    MORWHA_LOG_DEBUG(
+                        "GeneticSpecBuilder: Female makeup for '{}' tier={} lip={} eyeliner={} blush={} eyeshadow={}",
+                        spec.slotKey,
+                        static_cast<unsigned>(plan.tier),
+                        plan.lip.alpha,
+                        plan.eyeliner.alpha,
+                        plan.blush.alpha,
+                        plan.eyeshadow.alpha);
                 }
             }
 

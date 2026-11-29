@@ -720,6 +720,20 @@ namespace MORWHA::Engine {
                             }
                         }
 
+                        const bool hasFodExtra = [&]() noexcept {
+                            if (auto* ed = geom->GetExtraData("FOD");
+                                ed && netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(ed) != nullptr) {
+                                return true;
+                            }
+                            const std::uint16_t count = geom->GetExtraDataSize();
+                            for (std::uint16_t i = 0u; i < count; ++i) {
+                                if (auto* ed = geom->GetExtraDataAt(i);
+                                    ed && netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(ed) != nullptr) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }();
                         const auto* parentNode = geom->parent;
                         geoms.push_back(nlohmann::json{
                             { "ordinal", geomOrdinal },
@@ -730,8 +744,7 @@ namespace MORWHA::Engine {
                             { "triangleCount", tCount },
                             { "localScale", geom->local.scale },
                             { "worldScale", geom->world.scale },
-                            { "hasFgbmExtra",
-                              geom->GetExtraData<RE::BSFaceGenBaseMorphExtraData>("FGBM") != nullptr },
+                            { "hasFgbmExtra", hasFodExtra },
                             { "hasMorwhaEarMorph", geom->HasExtraData("MORWHA_EarMorph") },
                             { "shader", std::move(shaderJson) }
                         });

@@ -18,8 +18,10 @@ namespace {
     using MORWHA::Foundation::Sex;
     using MORWHA::State::DynamicNpcSpec;
     using MORWHA::State::FactionRankSpec;
+    using MORWHA::State::JsonGrowUpRequest;
     using MORWHA::State::JsonSpawnRequest;
     using MORWHA::State::JsonUpdateRequest;
+    using MORWHA::State::ParseJsonGrowUpRequest;
     using MORWHA::State::ParseJsonSpawnRequest;
     using MORWHA::State::ParseJsonUpdateRequest;
     using MORWHA::State::ParseRegistryJson;
@@ -160,4 +162,49 @@ MORWHA_TEST(ChildAgeBracket, RegistryAndRequestJsonRoundtrip) {
 
     JsonSpawnRequest invalidAge{};
     MORWHA_CHECK(!ParseJsonSpawnRequest(R"({"ageBracket":6})", invalidAge, &err));
+}
+
+MORWHA_TEST(MortalRequestJson, ParsesGrowUpRequests) {
+    JsonGrowUpRequest defaultReq{};
+    std::string err;
+    MORWHA_REQUIRE(ParseJsonGrowUpRequest("", defaultReq, &err));
+    MORWHA_CHECK(defaultReq.ageBracket == AgeBracket::YoungAdult);
+    MORWHA_CHECK(!defaultReq.replaceChild);
+    MORWHA_CHECK(defaultReq.forcePersist);
+
+    constexpr std::string_view kGrowJson = R"({
+      "child": "Skyrim.esm|0x03F521",
+      "parentA": "0x00000014",
+      "parentB": "Skyrim.esm|0x01A69A",
+      "ageBracket": "Mature",
+      "replaceChild": true,
+      "name": "Sofie the Bold",
+      "slotKeyPrefix": "grown_sofie",
+      "archetype": { "npcClass": "Skyrim.esm|0x013176" },
+      "ai": { "confidence": 3, "isProtected": true },
+      "stats": { "level": 18, "skills": { "oneHanded": 60 } },
+      "perks": ["Skyrim.esm|0x0BABE4"]
+    })";
+    JsonGrowUpRequest growReq{};
+    MORWHA_REQUIRE(ParseJsonGrowUpRequest(kGrowJson, growReq, &err));
+    MORWHA_CHECK_EQ(growReq.child.pluginRef.localId, 0x03F521u);
+    MORWHA_CHECK_EQ(growReq.parentA.runtimeId.raw(), 0x00000014u);
+    MORWHA_CHECK_EQ(growReq.parentB.pluginRef.localId, 0x01A69Au);
+    MORWHA_CHECK(growReq.ageBracket == AgeBracket::Mature);
+    MORWHA_CHECK(growReq.replaceChild);
+    MORWHA_CHECK_EQ(growReq.displayName, "Sofie the Bold");
+    MORWHA_CHECK_EQ(growReq.slotKeyPrefix, "grown_sofie");
+    MORWHA_CHECK_EQ(growReq.archetype.npcClass.pluginRef.localId, 0x013176u);
+    MORWHA_CHECK_EQ(growReq.ai.confidence.value_or(0u), 3u);
+    MORWHA_CHECK_EQ(growReq.stats.level.value_or(0u), std::uint16_t{ 18u });
+    MORWHA_CHECK_EQ(growReq.stats.skills[0].value_or(0u), std::uint8_t{ 60u });
+    MORWHA_REQUIRE_EQ(growReq.stats.perks.size(), std::size_t{ 1u });
+
+    // Auto resolves to YoungAdult; Child target age is rejected.
+    JsonGrowUpRequest autoReq{};
+    MORWHA_REQUIRE(ParseJsonGrowUpRequest(R"({"ageBracket":"Auto"})", autoReq, &err));
+    MORWHA_CHECK(autoReq.ageBracket == AgeBracket::YoungAdult);
+
+    JsonGrowUpRequest badChildAge{};
+    MORWHA_CHECK(!ParseJsonGrowUpRequest(R"({"ageBracket":"Child"})", badChildAge, &err));
 }

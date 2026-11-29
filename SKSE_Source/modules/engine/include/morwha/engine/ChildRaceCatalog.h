@@ -81,6 +81,20 @@ namespace MORWHA::Engine {
             Core::InheritedParentSlot& outChosenParent,
             Core::MissingChildRaceReason* outMissingReason = nullptr) const;
 
+        /// Classifies any adult or child TESRace into its canonical Tamrielic ancestry stem
+        /// ("Nord", "Altmer", "Orsimer", "Khajiit", "Argonian", ...).
+        [[nodiscard]] std::string ClassifyRaceAncestryStem(const RE::TESRace* race) const;
+
+        /// Reverse-maps an installed child TESRace back to a playable adult FaceGen TESRace
+        /// matching its canonical stem (preferring an explicit parent adult race on stem match,
+        /// then canonical Skyrim.esm adult races, then loaded custom playable adult races).
+        [[nodiscard]] RE::TESRace* ResolveAdultRaceForChildRace(
+            const RE::TESRace* childRace,
+            Foundation::Sex sex,
+            const RE::TESRace* optionalParentARace = nullptr,
+            const RE::TESRace* optionalParentBRace = nullptr,
+            Foundation::Seed64 seed = Foundation::Seed64{ 1ull }) const;
+
         [[nodiscard]] static std::string FormatMissingChildPackMessage(
             Core::MissingChildRaceReason reason);
 

@@ -38,6 +38,11 @@ MORWHA_TEST(MorwhaIniConfig, DefaultGenerationAndRoundtrip) {
     MORWHA_CHECK(parsed.khajiitTier2.matchTailColor);
     MORWHA_CHECK(parsed.argonianTier2.matchTailColor);
     MORWHA_CHECK(parsed.argonianTier2.matchHornColor);
+    MORWHA_CHECK(std::abs(parsed.makeup.intensity - 1.0f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.lipOpacityScale - 1.0f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.eyelinerOpacityScale - 1.0f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.blushOpacityScale - 1.0f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.eyeshadowOpacityScale - 1.0f) < 1e-4f);
 }
 
 MORWHA_TEST(MorwhaIniConfig, CustomTogglesCommentsAndBom) {
@@ -48,6 +53,12 @@ MORWHA_TEST(MorwhaIniConfig, CustomTogglesCommentsAndBom) {
         "bAllowScars = false\n"
         "fOffspringScarChance = 0.25\n"
         "fDefaultScarChance = 2.50\n"
+        "[Makeup]\n"
+        "fFemaleMakeupIntensity = 1.45 ; bolder makeup\n"
+        "fLipOpacityScale = 1.25\n"
+        "fEyelinerOpacityScale = 0.85\n"
+        "fBlushOpacityScale = -0.4\n"
+        "fEyeshadowOpacityScale = 3.5\n"
         "[Chimeras]\n"
         "sBeastChimeraTier = tier2 # trailing hash comment\n"
         "bEnableGeneratedHybridSkins = false\n"
@@ -73,6 +84,11 @@ MORWHA_TEST(MorwhaIniConfig, CustomTogglesCommentsAndBom) {
     MORWHA_CHECK(!parsed.allowScars);
     MORWHA_CHECK(std::abs(parsed.offspringScarChance - 0.25f) < 1e-4f);
     MORWHA_CHECK(std::abs(parsed.defaultScarChance - 1.0f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.intensity - 1.45f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.lipOpacityScale - 1.25f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.eyelinerOpacityScale - 0.85f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.blushOpacityScale - 0.0f) < 1e-4f);
+    MORWHA_CHECK(std::abs(parsed.makeup.eyeshadowOpacityScale - 2.0f) < 1e-4f);
     MORWHA_CHECK(parsed.beastChimeraTier == IniChimeraTier::Tier2EquippedParts);
     MORWHA_CHECK(!parsed.enableGeneratedHybridSkins);
     MORWHA_CHECK(parsed.generatedSkinResolution == GeneratedSkinResolution::Res2048);

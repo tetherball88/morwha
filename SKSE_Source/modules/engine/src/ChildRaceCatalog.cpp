@@ -867,6 +867,111 @@ namespace MORWHA::Engine {
         return sexValid[res.selectedCandidateIndex]->race;
     }
 
+    std::string ChildRaceCatalog::ClassifyRaceAncestryStem(const RE::TESRace* race) const {
+        if (!race) {
+            return {};
+        }
+        {
+            std::lock_guard lock(mutex_);
+            for (const auto& e : entries_) {
+                if (e.race == race && !e.canonicalStem.empty()) {
+                    return e.canonicalStem;
+                }
+            }
+        }
+        return ClassifyAnyRaceStem(race);
+    }
+
+    RE::TESRace* ChildRaceCatalog::ResolveAdultRaceForChildRace(
+        const RE::TESRace* childRace,
+        Foundation::Sex sex,
+        const RE::TESRace* optionalParentARace,
+        const RE::TESRace* optionalParentBRace,
+        Foundation::Seed64 seed) const {
+        const std::string childStem = ClassifyRaceAncestryStem(childRace);
+        const std::string stemA = ClassifyRaceAncestryStem(optionalParentARace);
+        const std::string stemB = ClassifyRaceAncestryStem(optionalParentBRace);
+        const std::string resolvedStem =
+            Core::ResolveAdultAncestryStem(childStem, stemA, stemB, seed);
+
+        auto tryMatchParentRace = [&](const RE::TESRace* parentRace) -> RE::TESRace* {
+            if (!parentRace) {
+                return nullptr;
+            }
+            RE::TESRace* unwrapped = UnwrapToPlayableSynthesisRace(
+                const_cast<RE::TESRace*>(parentRace), sex, /*allowChildRace=*/false);
+            if (!unwrapped) {
+                return nullptr;
+            }
+            if (ClassifyAnyRaceStem(unwrapped) == resolvedStem) {
+                return unwrapped;
+            }
+            return nullptr;
+        };
+
+        // Prefer matching parent adult race (preserves custom playable adult races of the same stem).
+        const bool checkAFirst =
+            (Core::ChooseOffspringRaceParent(seed) == Core::InheritedParentSlot::ParentA);
+        if (auto* firstHit = tryMatchParentRace(checkAFirst ? optionalParentARace : optionalParentBRace)) {
+            return firstHit;
+        }
+        if (auto* secondHit = tryMatchParentRace(checkAFirst ? optionalParentBRace : optionalParentARace)) {
+            return secondHit;
+        }
+
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        if (dataHandler) {
+            if (const std::uint32_t skyrimAdultId =
+                    Core::CanonicalAdultSkyrimRaceLocalId(resolvedStem);
+                skyrimAdultId != 0u) {
+                if (auto* vanillaAdult =
+                        dataHandler->LookupForm<RE::TESRace>(skyrimAdultId, "Skyrim.esm")) {
+                    if (auto* unwrapped = UnwrapToPlayableSynthesisRace(
+                            vanillaAdult, sex, /*allowChildRace=*/false)) {
+                        return unwrapped;
+                    }
+                }
+            }
+
+            // Custom/modded stem: search loaded playable non-child FaceGen races matching the stem.
+            RE::TESRace* bestCustom = nullptr;
+            std::uint32_t bestRank = 0u;
+            for (auto* cand : dataHandler->GetFormArray<RE::TESRace>()) {
+                if (!cand || cand->IsDeleted() || IsEffectiveChildRace(cand)) {
+                    continue;
+                }
+                if (!cand->data.flags.all(RE::RACE_DATA::Flag::kPlayable) ||
+                    !cand->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead)) {
+                    continue;
+                }
+                const std::string_view candEdid = cand->GetFormEditorID() ? cand->GetFormEditorID() : "";
+                if (IsExcludedNonMortalChildEdid(candEdid)) {
+                    continue;
+                }
+                if (ClassifyAnyRaceStem(cand) != resolvedStem) {
+                    continue;
+                }
+                auto* unwrapped = UnwrapToPlayableSynthesisRace(cand, sex, /*allowChildRace=*/false);
+                if (!unwrapped) {
+                    continue;
+                }
+                const std::uint32_t rank = ComputeRaceLoadOrderRank(unwrapped);
+                if (!bestCustom || rank >= bestRank) {
+                    bestCustom = unwrapped;
+                    bestRank = rank;
+                }
+            }
+            if (bestCustom) {
+                return bestCustom;
+            }
+
+            if (auto* nord = dataHandler->LookupForm<RE::TESRace>(0x013746u, "Skyrim.esm")) {
+                return UnwrapToPlayableSynthesisRace(nord, sex, /*allowChildRace=*/false);
+            }
+        }
+        return nullptr;
+    }
+
     std::string ChildRaceCatalog::FormatMissingChildPackMessage(
         Core::MissingChildRaceReason reason) {
         switch (reason) {

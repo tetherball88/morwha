@@ -143,6 +143,25 @@ struct MORWHA_RerollParams {
     const MORWHA_StatsParams* stats{ nullptr };
 };
 
+struct MORWHA_GrowUpParams {
+    std::uint32_t structSize{ sizeof(MORWHA_GrowUpParams) };
+    std::uint32_t childFormId{ 0 };      // Required: live Actor OR base TESNPC FormID
+    std::uint32_t anchorRefFormId{ 0 };  // 0 = live child Actor if available, else Player
+    std::uint32_t parentAFormId{ 0 };    // Optional: Actor OR base TESNPC FormID
+    std::uint32_t parentBFormId{ 0 };    // Optional: Actor OR base TESNPC FormID
+    std::uint32_t raceFormId{ 0 };       // Optional adult TESRace override
+    MORWHA_AgeBracket ageBracket{ MORWHA_AgeBracket::YoungAdult };  // Auto -> YoungAdult; Child rejected
+    std::uint8_t replaceChild{ 0 };      // 0 = keep child & spawn new slot, 1 = replace child
+    std::uint8_t forcePersist{ 1 };
+    std::uint8_t reserved{ 0 };
+    std::uint64_t seed{ 0 };             // 0 = reuse MORWHA child seed / deterministic child seed
+    const char* displayName{ nullptr };  // nullptr/empty = keep child's display name
+    const char* slotKeyPrefix{ nullptr };
+    const MORWHA_ArchetypeParams* archetype{ nullptr };
+    const MORWHA_AiParams* ai{ nullptr };
+    const MORWHA_StatsParams* stats{ nullptr };
+};
+
 struct MORWHA_HeritageInfo {
     std::uint32_t structSize{ sizeof(MORWHA_HeritageInfo) };
     std::uint8_t isMorwhaMortal{ 0 };
@@ -179,6 +198,12 @@ __declspec(dllexport) bool MORWHA_UpdateMortal(const MORWHA_UpdateParams* params
 
 // Re-rolls an existing MORWHA-spawned actor in-place from its stored donor provenance and refreshes 3D.
 __declspec(dllexport) bool MORWHA_RerollMortal(const MORWHA_RerollParams* params);
+
+// Extrapolates an existing young child (MORWHA-tracked or external Actor / base TESNPC) plus
+// 0, 1, or 2 optional parents into an adult mortal. outResult may be nullptr if not needed.
+__declspec(dllexport) bool MORWHA_GrowUpMortal(
+    const MORWHA_GrowUpParams* params,
+    MORWHA_SpawnResult* outResult);
 
 // Queries mixed-heritage, macro-group, directional race-pair, and lore naming metadata for a
 // MORWHA-spawned live Actor OR base TESNPC FormID. Returns true and populates outInfo if registered.

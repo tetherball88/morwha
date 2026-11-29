@@ -1,6 +1,7 @@
 #include "morwha/bridge_papyrus/ConsoleCommands.h"
 #include "morwha/bridge_papyrus/ConsoleKidCommands.h"
 
+#include "ConsoleGrowCommand.h"
 #include "ConsoleRacePairSpawner.h"
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/engine/ChimeraEngineSupport.h"
@@ -9,10 +10,13 @@
 #include "morwha/engine/HybridSkinService.h"
 #include "morwha/engine/SkseSerializationCallbacks.h"
 #include "morwha/state/MorwhaIniConfig.h"
+#include "morwha/state/RerollPartMask.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <string>
 #include <string_view>
@@ -237,8 +241,9 @@ namespace MORWHA::Bridge::Papyrus {
             PrintConsoleLine("  mspawn rel [actorHex|player] [sex] [age] [\"Name\"] -> Spawn 1-donor relative");
             PrintConsoleLine("  mspawn child [parentA] [parentB] [sex] [age] [\"Name\"] -> Spawn 2-donor offspring");
             PrintConsoleLine("  mspawn <RaceARaceB> [age]                   -> Spawn 3M + 3F from random M+F pools of any two races (e.g. NordOrc, AltmerBreton, ImperialKhajiit, NordNord)");
-            PrintConsoleLine("  mspawn reroll [actorHex] [anyrace|Race] [female|male|anysex] [age] [\"Name\"] -> Reroll mortal");
-            PrintConsoleLine("  mspawn set <super_eyes|scars> <on|off> | set chimera_tier <off|1|2> -> Toggle synthesis flags");
+            PrintConsoleLine("  mspawn reroll [actorHex] [parts...|anyrace|Race|sex|age] [\"Name\"] -> Full or partial reroll ('mspawn reroll parts' for list)");
+            PrintConsoleLine("  mspawn grow [childHex] [parentA] [parentB] [age] [keep|replace] [Race] [\"Name\"] -> Grow child into adult");
+            PrintConsoleLine("  mspawn set <super_eyes|scars> <on|off> | set chimera_tier <off|1|2> | set makeup <0.0..2.0> -> Toggle synthesis flags");
             PrintConsoleLine("  mspawn reload                               -> Reload Data/SKSE/Plugins/MORWHA/MORWHA.ini (creates default if absent)");
             PrintConsoleLine("  mspawn gc                                   -> Garbage-collect uncommitted & orphaned DPF/registry slots across saves");
             PrintConsoleLine("  mspawn status                               -> Show DPF / FaceGenFixes / registry / chimera status");
@@ -256,7 +261,7 @@ namespace MORWHA::Bridge::Papyrus {
             const std::size_t stencilCount =
                 Engine::HybridSkinService::GetSingleton().GetDiscoveredStencilCount();
             PrintConsoleLine(std::format(
-                "MORWHA Status: version={}, ready={}, DPF.esp={}, FaceGenFixes.dll={}, hdtSMP64.dll={}, skinStencils={}, registrySpecs={} (uncommitted={}), activeSaveLinks={}, superEyes={}, scars={}, chimeraTier={}, wearableBeastParts={}",
+                "MORWHA Status: version={}, ready={}, DPF.esp={}, FaceGenFixes.dll={}, hdtSMP64.dll={}, skinStencils={}, registrySpecs={} (uncommitted={}), activeSaveLinks={}, superEyes={}, scars={}, makeup={:.2f}, chimeraTier={}, wearableBeastParts={}",
                 coord.GetVersion(),
                 coord.IsReady() ? "yes" : "no",
                 dpf.IsDpfAvailable() ? "ready" : "missing",
@@ -268,6 +273,7 @@ namespace MORWHA::Bridge::Papyrus {
                 activeLinks.size(),
                 settings.allowSupernaturalEyes ? "on" : "off",
                 settings.allowScars ? "on" : "off",
+                settings.makeup.intensity,
                 FormatChimeraTier(settings.beastChimeraTier),
                 chimeraMods.wearableBeastPartsLoaded ? "yes" : "no"));
             if (settings.enableGeneratedHybridSkins && stencilCount == 0u) {
@@ -439,9 +445,14 @@ namespace MORWHA::Bridge::Papyrus {
                 const bool ok = coord.ReloadSettingsFromIni();
                 const auto settings = coord.GetSettings();
                 PrintConsoleLine(std::format(
-                    "MORWHA: {} '{}' (chimera_tier={}, khajiit=[eyes={},ears={},teeth={},tails={},hyb={}], argonian=[eyes={},horns={},teeth={},tails={},hyb={}])",
+                    "MORWHA: {} '{}' (makeup={:.2f} [lip={:.2f},liner={:.2f},blush={:.2f},shadow={:.2f}], chimera_tier={}, khajiit=[eyes={},ears={},teeth={},tails={},hyb={}], argonian=[eyes={},horns={},teeth={},tails={},hyb={}])",
                     ok ? "Reloaded" : "Failed reloading",
                     State::kDefaultMorwhaIniPath,
+                    settings.makeup.intensity,
+                    settings.makeup.lipOpacityScale,
+                    settings.makeup.eyelinerOpacityScale,
+                    settings.makeup.blushOpacityScale,
+                    settings.makeup.eyeshadowOpacityScale,
                     FormatChimeraTier(settings.beastChimeraTier),
                     settings.khajiitTier2.enableEyes ? "on" : "off",
                     settings.khajiitTier2.enableHeadFeature ? "on" : "off",
@@ -458,6 +469,42 @@ namespace MORWHA::Bridge::Papyrus {
             if (CaseInsensitiveEquals(arg1, "set")) {
                 auto& coord = App::SynthesisCoordinator::GetSingleton();
                 auto settings = coord.GetSettings();
+                if (!arg2.empty() && !arg3.empty() &&
+                    (CaseInsensitiveEquals(arg2, "makeup") ||
+                     CaseInsensitiveEquals(arg2, "makeup_intensity") ||
+                     CaseInsensitiveEquals(arg2, "female_makeup"))) {
+                    float parsed = 0.0f;
+                    bool parsedOk = false;
+                    const auto [ptr, ec] =
+                        std::from_chars(arg3.data(), arg3.data() + arg3.size(), parsed);
+                    if (ec == std::errc{} && ptr == arg3.data() + arg3.size() &&
+                        std::isfinite(parsed)) {
+                        parsed = std::clamp(parsed, 0.0f, 2.0f);
+                        parsedOk = true;
+                    } else {
+                        bool boolVal = false;
+                        if (TryParseBool(arg3, boolVal)) {
+                            parsed = boolVal ? 1.0f : 0.0f;
+                            parsedOk = true;
+                        } else if (CaseInsensitiveEquals(arg3, "default") ||
+                                   CaseInsensitiveEquals(arg3, "reset")) {
+                            parsed = 1.0f;
+                            parsedOk = true;
+                        }
+                    }
+                    if (parsedOk) {
+                        settings.makeup.intensity = parsed;
+                        coord.SetSettings(settings);
+                        PrintConsoleLine(std::format(
+                            "MORWHA: makeup intensity = {:.2f} (lip={:.2f}, liner={:.2f}, blush={:.2f}, shadow={:.2f})",
+                            settings.makeup.intensity,
+                            settings.makeup.lipOpacityScale,
+                            settings.makeup.eyelinerOpacityScale,
+                            settings.makeup.blushOpacityScale,
+                            settings.makeup.eyeshadowOpacityScale));
+                        return true;
+                    }
+                }
                 if (!arg2.empty() && !arg3.empty() &&
                     CaseInsensitiveEquals(arg2, "chimera_tier")) {
                     Core::BeastChimeraTier tierVal = settings.beastChimeraTier;
@@ -497,9 +544,14 @@ namespace MORWHA::Bridge::Papyrus {
                     }
                 }
                 PrintConsoleLine(std::format(
-                    "MORWHA Settings: super_eyes={}, scars={}, chimera_tier={}, khajiit=[eyes={},ears={},teeth={},tails={},hyb={}], argonian=[eyes={},horns={},teeth={},tails={},hyb={}]",
+                    "MORWHA Settings: super_eyes={}, scars={}, makeup={:.2f} [lip={:.2f},liner={:.2f},blush={:.2f},shadow={:.2f}], chimera_tier={}, khajiit=[eyes={},ears={},teeth={},tails={},hyb={}], argonian=[eyes={},horns={},teeth={},tails={},hyb={}]",
                     settings.allowSupernaturalEyes ? "on" : "off",
                     settings.allowScars ? "on" : "off",
+                    settings.makeup.intensity,
+                    settings.makeup.lipOpacityScale,
+                    settings.makeup.eyelinerOpacityScale,
+                    settings.makeup.blushOpacityScale,
+                    settings.makeup.eyeshadowOpacityScale,
                     FormatChimeraTier(settings.beastChimeraTier),
                     settings.khajiitTier2.enableEyes ? "on" : "off",
                     settings.khajiitTier2.enableHeadFeature ? "on" : "off",
@@ -511,7 +563,7 @@ namespace MORWHA::Bridge::Papyrus {
                     settings.argonianTier2.enableTeeth ? "on" : "off",
                     settings.argonianTier2.enableTails ? "on" : "off",
                     settings.argonianTier2.enableHybridSkin ? "on" : "off"));
-                PrintConsoleLine("  Usage: mspawn set <super_eyes|scars> <on|off> | mspawn set chimera_tier <off|1|2> | mspawn reload");
+                PrintConsoleLine("  Usage: mspawn set <super_eyes|scars> <on|off> | mspawn set chimera_tier <off|1|2> | mspawn set makeup <0.0..2.0> | mspawn reload");
                 return true;
             }
 
@@ -534,7 +586,24 @@ namespace MORWHA::Bridge::Papyrus {
                 }
             }
 
+            if (CaseInsensitiveEquals(arg1, "grow") || CaseInsensitiveEquals(arg1, "growup")) {
+                ExecuteGrowUpConsoleSubcommand(
+                    a_thisObj, std::array<std::string_view, 5>{ arg2, arg3, arg4, arg5, arg6 });
+                return true;
+            }
+
             if (CaseInsensitiveEquals(arg1, "reroll")) {
+                if (CaseInsensitiveEquals(arg2, "parts") ||
+                    CaseInsensitiveEquals(arg2, "help") ||
+                    arg2 == "?") {
+                    PrintConsoleLine("MORWHA Reroll Parts (combine with spaces or commas, e.g. 'mspawn reroll jaw chin' or 'mspawn reroll eyes,makeup'):");
+                    PrintConsoleLine("  Face shape: face, eyes (eye_shape + eye_color), nose, brows (brow_style + brow_shape), mouth, cheeks, jaw, chin");
+                    PrintConsoleLine("  Head & skin: hair, hair_color, eye_color, beard, scars, skin, complexion, body, voice");
+                    PrintConsoleLine("  Makeup: makeup, lips, eyeliner, blush, eyeshadow");
+                    PrintConsoleLine("  Heritage/Chimera: ears (pointed_ears / cat_ears), pointed_ears, cat_ears, horns, teeth, tail, hybrid_skin, chimera");
+                    return true;
+                }
+
                 const std::array<std::string_view, 5> trailing{ arg2, arg3, arg4, arg5, arg6 };
                 RE::Actor* targetActor = nullptr;
                 RE::TESRace* raceOverride = nullptr;
@@ -544,10 +613,27 @@ namespace MORWHA::Bridge::Papyrus {
                 Foundation::AgeBracket ageOverride = Foundation::AgeBracket::Auto;
                 bool hasAge = false;
                 std::string nameOverride;
+                State::RerollPartMask rerollParts = 0u;
 
-                for (const std::string_view tok : trailing) {
+                for (std::size_t i = 0; i < trailing.size(); ++i) {
+                    const std::string_view tok = trailing[i];
                     if (tok.empty()) {
                         continue;
+                    }
+                    if (i + 1u < trailing.size() && !trailing[i + 1u].empty()) {
+                        State::RerollPartMask pairMask = 0u;
+                        if (State::TryParseRerollPartPair(tok, trailing[i + 1u], pairMask)) {
+                            rerollParts |= pairMask;
+                            ++i;
+                            continue;
+                        }
+                    }
+                    {
+                        State::RerollPartMask tokMask = 0u;
+                        if (State::TryParseRerollPartToken(tok, tokMask)) {
+                            rerollParts |= tokMask;
+                            continue;
+                        }
                     }
                     if (CaseInsensitiveEquals(tok, "anyrace") || CaseInsensitiveEquals(tok, "rerollrace")) {
                         rerollRaceFromDonors = true;
@@ -591,12 +677,19 @@ namespace MORWHA::Bridge::Papyrus {
                     return true;
                 }
 
+                if (rerollParts != 0u &&
+                    (raceOverride != nullptr || rerollRaceFromDonors || hasSex || hasAge)) {
+                    PrintConsoleLine(
+                        "MORWHA: Cannot combine race/sex/age overrides with partial part reroll; reroll race/sex/age first, then reroll specific parts.");
+                    return true;
+                }
+
                 if (!targetActor) {
                     targetActor = ResolveCrosshairOrConsoleActor(a_thisObj);
                 }
                 if (!targetActor) {
                     PrintConsoleLine(
-                        "MORWHA: Reroll needs a target actor (aim at/select an NPC in console or pass FormID: mspawn reroll <actorHex>).");
+                        "MORWHA: Reroll needs a target actor (aim at/select an NPC in console or pass FormID: mspawn reroll <actorHex> [parts...]).");
                     return true;
                 }
 
@@ -606,6 +699,7 @@ namespace MORWHA::Bridge::Papyrus {
                 rerollReq.sexOverride = sexOverride;
                 rerollReq.ageBracketOverride = ageOverride;
                 rerollReq.nameOverride = std::move(nameOverride);
+                rerollReq.rerollParts = rerollParts;
                 if (!App::SynthesisCoordinator::GetSingleton().RerollMortal(
                         targetActor, rerollReq)) {
                     PrintConsoleLine(

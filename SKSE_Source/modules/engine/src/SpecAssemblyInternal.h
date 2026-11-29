@@ -28,6 +28,11 @@ namespace MORWHA::Engine::Detail {
         bool usedCatalogAnchors{ false };
     };
 
+    [[nodiscard]] const RE::TESRace::FaceRelatedData::TintAsset* SelectRaceTintAssetForMakeup(
+        const RE::TESRace::FaceRelatedData* faceRelated,
+        State::TintSemanticType semanticType,
+        std::uint32_t styleRoll);
+
     [[nodiscard]] float ResolveRaceSexHeight(
         const RE::TESRace* race,
         Foundation::Sex sex) noexcept;

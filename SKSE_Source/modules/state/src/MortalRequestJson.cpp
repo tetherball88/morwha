@@ -722,4 +722,100 @@ namespace MORWHA::State {
             *root, outRequest.archetype, outRequest.ai, outRequest.stats, outError);
     }
 
+    bool ParseJsonGrowUpRequest(
+        std::string_view jsonText,
+        JsonGrowUpRequest& outRequest,
+        std::string* outError) {
+        outRequest = JsonGrowUpRequest{};
+        if (TrimAscii(jsonText).empty()) {
+            return true;
+        }
+        JsonValue doc{};
+        if (!ParseJsonDocument(jsonText, doc, outError)) {
+            return false;
+        }
+        const auto* root = doc.AsObject();
+        if (!root) {
+            return SetJsonError(outError, "GrowUp JSON root must be an object");
+        }
+
+        const auto childIt = root->contains("child") ? root->find("child") : root->find("target");
+        if (childIt != root->end() && !childIt->second.IsNull()) {
+            if (!ParseFormSelectorValue(childIt->second, outRequest.child, childIt->first, outError)) {
+                return false;
+            }
+        }
+        const auto pAIt = root->contains("parentA") ? root->find("parentA") : root->find("donorA");
+        if (pAIt != root->end() && !pAIt->second.IsNull()) {
+            if (!ParseFormSelectorValue(pAIt->second, outRequest.parentA, pAIt->first, outError)) {
+                return false;
+            }
+        }
+        const auto pBIt = root->contains("parentB") ? root->find("parentB") : root->find("donorB");
+        if (pBIt != root->end() && !pBIt->second.IsNull()) {
+            if (!ParseFormSelectorValue(pBIt->second, outRequest.parentB, pBIt->first, outError)) {
+                return false;
+            }
+        }
+        if (const auto rIt = root->find("race"); rIt != root->end() && !rIt->second.IsNull()) {
+            if (!ParseFormSelectorValue(rIt->second, outRequest.race, "race", outError)) {
+                return false;
+            }
+        }
+
+        if (const auto ageIt = root->find("ageBracket"); ageIt != root->end() && !ageIt->second.IsNull()) {
+            Foundation::AgeBracket br = Foundation::AgeBracket::YoungAdult;
+            if (!ParseAgeBracketJson(ageIt->second, br, "ageBracket", outError)) {
+                return false;
+            }
+            if (br == Foundation::AgeBracket::Child) {
+                return SetJsonError(outError, "Field 'ageBracket' cannot be 'Child' for GrowUpMortal");
+            }
+            outRequest.ageBracket =
+                (br == Foundation::AgeBracket::Auto) ? Foundation::AgeBracket::YoungAdult : br;
+        }
+
+        if (const auto repIt = root->find("replaceChild"); repIt != root->end() && !repIt->second.IsNull()) {
+            const auto* b = repIt->second.AsBool();
+            if (!b) {
+                return SetJsonError(outError, "Field 'replaceChild' requires boolean");
+            }
+            outRequest.replaceChild = *b;
+        }
+        if (const auto fpIt = root->find("forcePersist"); fpIt != root->end() && !fpIt->second.IsNull()) {
+            const auto* b = fpIt->second.AsBool();
+            if (!b) {
+                return SetJsonError(outError, "Field 'forcePersist' requires boolean");
+            }
+            outRequest.forcePersist = *b;
+        }
+        if (const auto seedIt = root->find("seed"); seedIt != root->end() && !seedIt->second.IsNull()) {
+            std::uint64_t rawSeed = 0;
+            if (!ParseUIntFromJson(seedIt->second, rawSeed, "seed", outError)) {
+                return false;
+            }
+            outRequest.seed = Foundation::Seed64{ rawSeed };
+        }
+
+        auto parseStringAlias = [&](const char* k1, const char* k2, std::string& dest, std::size_t maxLen) -> bool {
+            const auto it = root->contains(k1) ? root->find(k1) : root->find(k2);
+            if (it == root->end() || it->second.IsNull()) {
+                return true;
+            }
+            const auto* s = it->second.AsString();
+            if (!s || s->size() > maxLen) {
+                return SetJsonError(outError, std::format("Field '{}' must be string (<= {} bytes)", it->first, maxLen));
+            }
+            dest = *s;
+            return true;
+        };
+        if (!parseStringAlias("displayName", "name", outRequest.displayName, kMaxDisplayNameBytes) ||
+            !parseStringAlias("slotKeyPrefix", "slotKey", outRequest.slotKeyPrefix, 128u)) {
+            return false;
+        }
+
+        return ParseSharedPatchesFromRoot(
+            *root, outRequest.archetype, outRequest.ai, outRequest.stats, outError);
+    }
+
 }  // namespace MORWHA::State

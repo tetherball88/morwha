@@ -298,6 +298,69 @@ bool MORWHA_RerollMortal(const MORWHA_RerollParams* params) {
     return MORWHA::App::SynthesisCoordinator::GetSingleton().RerollMortal(targetActor, req);
 }
 
+bool MORWHA_GrowUpMortal(
+    const MORWHA_GrowUpParams* params,
+    MORWHA_SpawnResult* outResult) {
+    MORWHA_GrowUpParams local{};
+    if (!CopyValidatedStruct(params, local) || local.childFormId == 0u) {
+        return false;
+    }
+
+    auto* childForm = RE::TESForm::LookupByID(local.childFormId);
+    if (!childForm || childForm->IsDeleted()) {
+        return false;
+    }
+
+    MORWHA::App::MortalGrowUpRequest req{};
+    req.childForm = childForm;
+    if (local.anchorRefFormId != 0u) {
+        req.anchor = RE::TESForm::LookupByID<RE::Actor>(local.anchorRefFormId);
+        if (!req.anchor) {
+            return false;
+        }
+    }
+    req.parentA =
+        (local.parentAFormId != 0u) ? RE::TESForm::LookupByID(local.parentAFormId) : nullptr;
+    req.parentB =
+        (local.parentBFormId != 0u) ? RE::TESForm::LookupByID(local.parentBFormId) : nullptr;
+    req.raceOverride =
+        (local.raceFormId != 0u) ? RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId) : nullptr;
+    req.ageBracket = ToInternalAgeBracket(local.ageBracket);
+    req.replaceChild = (local.replaceChild != 0u);
+    req.forcePersist = (local.forcePersist != 0u);
+    req.seed = MORWHA::Foundation::Seed64{ local.seed };
+    if (local.displayName) {
+        req.displayName = local.displayName;
+    }
+    if (local.slotKeyPrefix) {
+        req.slotKeyPrefix = local.slotKeyPrefix;
+    }
+
+    UnpackExtensionBlocks(local.archetype, local.ai, local.stats, req.archetype, req.ai, req.stats);
+
+    const auto outcome = MORWHA::App::SynthesisCoordinator::GetSingleton().GrowUpMortal(req);
+    if (!outcome.actor) {
+        return false;
+    }
+
+    if (outResult && outResult->structSize == sizeof(MORWHA_SpawnResult)) {
+        MORWHA_SpawnResult filled{};
+        filled.actorFormId = outcome.actor->GetFormID();
+        filled.baseNpcFormId = outcome.baseNpc ? outcome.baseNpc->GetFormID() : 0u;
+        filled.resolvedRaceFormId = outcome.resolvedRace ? outcome.resolvedRace->GetFormID() : 0u;
+        filled.resolvedSex = static_cast<std::uint8_t>(outcome.resolvedSex);
+        filled.resolvedAgeBracket = static_cast<MORWHA_AgeBracket>(outcome.resolvedAgeBracket);
+        const std::size_t copyLen =
+            std::min<std::size_t>(outcome.slotKey.size(), sizeof(filled.slotKey) - 1u);
+        std::memcpy(filled.slotKey, outcome.slotKey.data(), copyLen);
+        filled.slotKey[copyLen] = '\0';
+
+        std::memcpy(outResult, &filled, sizeof(MORWHA_SpawnResult));
+    }
+
+    return true;
+}
+
 bool MORWHA_GetMortalHeritage(std::uint32_t targetFormId, MORWHA_HeritageInfo* outInfo) {
     if (targetFormId == 0u || !outInfo || outInfo->structSize != sizeof(MORWHA_HeritageInfo)) {
         return false;

@@ -3,6 +3,7 @@
 #include "morwha/foundation/DomainTypes.h"
 #include "morwha/foundation/StrongIds.h"
 #include "morwha/state/RegistryTypes.h"
+#include "morwha/state/RerollPartMask.h"
 
 #include <array>
 #include <cstdint>
@@ -141,6 +142,25 @@ namespace MORWHA::App {
         std::int32_t sexOverride{ -1 };
         Foundation::AgeBracket ageBracketOverride{ Foundation::AgeBracket::Auto };
         std::string nameOverride{};
+        State::RerollPartMask rerollParts{ 0u };  // 0 = full NPC reroll; non-zero = targeted partial reroll
+
+        MortalArchetypeOverrides archetype{};
+        MortalAiOverrides ai{};
+        MortalStatsOverrides stats{};
+    };
+
+    struct MortalGrowUpRequest {
+        RE::TESForm* childForm{ nullptr };   // Required: RE::Actor or RE::TESNPC
+        RE::Actor* anchor{ nullptr };        // Optional: defaults to live child Actor, else Player
+        RE::TESForm* parentA{ nullptr };     // Optional: RE::Actor or RE::TESNPC
+        RE::TESForm* parentB{ nullptr };     // Optional: RE::Actor or RE::TESNPC
+        RE::TESRace* raceOverride{ nullptr };
+        Foundation::AgeBracket ageBracket{ Foundation::AgeBracket::YoungAdult };
+        bool replaceChild{ false };
+        bool forcePersist{ true };
+        Foundation::Seed64 seed{};
+        std::string displayName{};
+        std::string slotKeyPrefix{};
 
         MortalArchetypeOverrides archetype{};
         MortalAiOverrides ai{};

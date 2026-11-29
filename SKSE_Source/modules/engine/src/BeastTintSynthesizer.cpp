@@ -180,6 +180,119 @@ namespace MORWHA::Engine {
             return out;
         }
 
+        struct ChildBeastMarkingEntry {
+            std::uint8_t semanticType{ 0 };
+            std::size_t ordinalInSemantic{ 0 };
+            std::string_view texturePath{};
+            Foundation::RgbColor color{};
+            std::uint16_t interpolationValue{ 0 };
+        };
+
+        [[nodiscard]] bool RemapBeastMarkingsOntoAdult(
+            std::vector<State::TintLayerSpec>& ioAdultTintLayers,
+            const std::vector<ChildBeastMarkingEntry>& childMarkings,
+            RE::TESRace* adultRace,
+            Foundation::Sex sex) {
+            const auto adultGroup = ResolveRaceGroup(adultRace);
+            if ((adultGroup != Core::RaceGroup::Argonian &&
+                 adultGroup != Core::RaceGroup::Khajiit) ||
+                childMarkings.empty()) {
+                return false;
+            }
+            const auto* adultFaceRelated = ResolveRaceFaceRelatedData(adultRace, sex);
+            if (!adultFaceRelated || !adultFaceRelated->tintMasks ||
+                adultFaceRelated->tintMasks->empty()) {
+                return false;
+            }
+
+            struct AdultSlotRef {
+                std::uint8_t semanticType{ 0 };
+                std::uint16_t index{ State::kUnsetExplicitTintIndex };
+                std::string_view texName{};
+            };
+            std::array<std::vector<AdultSlotRef>, kSemanticSlotCount> adultBySemantic{};
+            std::vector<AdultSlotRef> allAdultBeastSlots;
+            allAdultBeastSlots.reserve(adultFaceRelated->tintMasks->size());
+
+            for (const auto* asset : *adultFaceRelated->tintMasks) {
+                if (!asset) {
+                    continue;
+                }
+                const std::uint8_t sem = asset->texture.skinTone.underlying();
+                if (!IsBeastMarkingSemantic(sem) || sem >= kSemanticSlotCount) {
+                    continue;
+                }
+                const std::string_view texName =
+                    asset->texture.file.textureName.c_str()
+                        ? asset->texture.file.textureName.c_str()
+                        : "";
+                const AdultSlotRef slot{ sem, asset->texture.index, texName };
+                adultBySemantic[sem].push_back(slot);
+                allAdultBeastSlots.push_back(slot);
+            }
+            if (allAdultBeastSlots.empty()) {
+                return false;
+            }
+
+            std::vector<State::TintLayerSpec> remapped;
+            remapped.reserve(childMarkings.size());
+            std::unordered_set<std::uint16_t> usedIndices;
+
+            for (const auto& entry : childMarkings) {
+                if (entry.interpolationValue == 0u ||
+                    !IsBeastMarkingSemantic(entry.semanticType) ||
+                    entry.semanticType >= kSemanticSlotCount) {
+                    continue;
+                }
+                const AdultSlotRef* matched = nullptr;
+                if (!entry.texturePath.empty()) {
+                    for (const auto& cand : allAdultBeastSlots) {
+                        if (!cand.texName.empty() &&
+                            HeadPartPoolIndexer::EqualsCaseInsensitive(
+                                cand.texName, entry.texturePath)) {
+                            matched = &cand;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) {
+                    const auto& semSlots = adultBySemantic[entry.semanticType];
+                    if (!semSlots.empty()) {
+                        const std::size_t idx = (entry.ordinalInSemantic < semSlots.size())
+                                                    ? entry.ordinalInSemantic
+                                                    : (entry.ordinalInSemantic % semSlots.size());
+                        matched = &semSlots[idx];
+                    }
+                }
+                if (!matched || usedIndices.contains(matched->index)) {
+                    continue;
+                }
+                usedIndices.insert(matched->index);
+                remapped.push_back(State::TintLayerSpec{
+                    .semanticType = static_cast<State::TintSemanticType>(matched->semanticType),
+                    .explicitTintIndex = matched->index,
+                    .color = entry.color,
+                    .interpolationValue = std::min<std::uint16_t>(100u, entry.interpolationValue)
+                });
+            }
+
+            if (remapped.empty()) {
+                return false;
+            }
+
+            std::erase_if(ioAdultTintLayers, [](const State::TintLayerSpec& layer) {
+                return IsBeastMarkingSemantic(static_cast<std::uint8_t>(layer.semanticType));
+            });
+
+            for (auto& layer : remapped) {
+                if (ioAdultTintLayers.size() >= State::kMaxTintLayersPerNpc) {
+                    break;
+                }
+                ioAdultTintLayers.push_back(std::move(layer));
+            }
+            return true;
+        }
+
     }  // namespace
 
     bool TryAppendBeastRacialMarkings(
@@ -231,6 +344,147 @@ namespace MORWHA::Engine {
             });
         }
         return true;
+    }
+
+    bool TryPinBeastRacialMarkingsFromSpec(
+        std::vector<State::TintLayerSpec>& ioAdultTintLayers,
+        const std::vector<State::TintLayerSpec>& childTintLayers,
+        RE::TESRace* childRace,
+        RE::TESRace* adultRace,
+        Foundation::Sex sex) {
+        const auto adultGroup = ResolveRaceGroup(adultRace);
+        if ((adultGroup != Core::RaceGroup::Argonian &&
+             adultGroup != Core::RaceGroup::Khajiit) ||
+            childTintLayers.empty()) {
+            return false;
+        }
+
+        struct ChildSlotInfo {
+            std::uint8_t semanticType{ 0 };
+            std::size_t ordinal{ 0 };
+            std::string_view texName{};
+        };
+        std::unordered_map<std::uint16_t, ChildSlotInfo> childByIndex;
+        if (const auto* childFaceRelated =
+                childRace ? ResolveRaceFaceRelatedData(childRace, sex) : nullptr;
+            childFaceRelated && childFaceRelated->tintMasks) {
+            std::array<std::size_t, kSemanticSlotCount> semCounters{};
+            for (const auto* asset : *childFaceRelated->tintMasks) {
+                if (!asset) {
+                    continue;
+                }
+                const std::uint8_t sem = asset->texture.skinTone.underlying();
+                const std::size_t ord =
+                    (sem < kSemanticSlotCount) ? (semCounters[sem]++) : 0u;
+                if (!IsBeastMarkingSemantic(sem)) {
+                    continue;
+                }
+                const std::string_view texName =
+                    asset->texture.file.textureName.c_str()
+                        ? asset->texture.file.textureName.c_str()
+                        : "";
+                childByIndex.emplace(asset->texture.index, ChildSlotInfo{ sem, ord, texName });
+            }
+        }
+
+        std::array<std::size_t, kSemanticSlotCount> fallbackSemCounters{};
+        std::vector<ChildBeastMarkingEntry> extracted;
+        extracted.reserve(childTintLayers.size());
+        for (const auto& layer : childTintLayers) {
+            const std::uint8_t rawSem = static_cast<std::uint8_t>(layer.semanticType);
+            if (layer.interpolationValue == 0u || !IsBeastMarkingSemantic(rawSem)) {
+                continue;
+            }
+            if (layer.explicitTintIndex != State::kUnsetExplicitTintIndex) {
+                if (const auto it = childByIndex.find(layer.explicitTintIndex);
+                    it != childByIndex.end()) {
+                    extracted.push_back(ChildBeastMarkingEntry{
+                        .semanticType = it->second.semanticType,
+                        .ordinalInSemantic = it->second.ordinal,
+                        .texturePath = it->second.texName,
+                        .color = layer.color,
+                        .interpolationValue = layer.interpolationValue
+                    });
+                    continue;
+                }
+            }
+            const std::size_t ord =
+                (rawSem < kSemanticSlotCount) ? (fallbackSemCounters[rawSem]++) : 0u;
+            extracted.push_back(ChildBeastMarkingEntry{
+                .semanticType = rawSem,
+                .ordinalInSemantic = ord,
+                .texturePath = {},
+                .color = layer.color,
+                .interpolationValue = layer.interpolationValue
+            });
+        }
+
+        return RemapBeastMarkingsOntoAdult(ioAdultTintLayers, extracted, adultRace, sex);
+    }
+
+    bool TryPinBeastRacialMarkingsFromNpc(
+        std::vector<State::TintLayerSpec>& ioAdultTintLayers,
+        const RE::TESNPC* childRootFaceNpc,
+        RE::TESRace* childRace,
+        RE::TESRace* adultRace,
+        Foundation::Sex sex) {
+        const auto adultGroup = ResolveRaceGroup(adultRace);
+        if ((adultGroup != Core::RaceGroup::Argonian &&
+             adultGroup != Core::RaceGroup::Khajiit) ||
+            !childRootFaceNpc || !childRootFaceNpc->tintLayers ||
+            childRootFaceNpc->tintLayers->empty() || !childRace) {
+            return false;
+        }
+        const auto* childFaceRelated = ResolveRaceFaceRelatedData(childRace, sex);
+        if (!childFaceRelated || !childFaceRelated->tintMasks) {
+            return false;
+        }
+
+        struct ChildSlotInfo {
+            std::uint8_t semanticType{ 0 };
+            std::size_t ordinal{ 0 };
+            std::string_view texName{};
+        };
+        std::unordered_map<std::uint16_t, ChildSlotInfo> childByIndex;
+        std::array<std::size_t, kSemanticSlotCount> semCounters{};
+        for (const auto* asset : *childFaceRelated->tintMasks) {
+            if (!asset) {
+                continue;
+            }
+            const std::uint8_t sem = asset->texture.skinTone.underlying();
+            const std::size_t ord =
+                (sem < kSemanticSlotCount) ? (semCounters[sem]++) : 0u;
+            if (!IsBeastMarkingSemantic(sem)) {
+                continue;
+            }
+            const std::string_view texName =
+                asset->texture.file.textureName.c_str()
+                    ? asset->texture.file.textureName.c_str()
+                    : "";
+            childByIndex.emplace(asset->texture.index, ChildSlotInfo{ sem, ord, texName });
+        }
+
+        std::vector<ChildBeastMarkingEntry> extracted;
+        extracted.reserve(childRootFaceNpc->tintLayers->size());
+        for (const auto* layer : *childRootFaceNpc->tintLayers) {
+            if (!layer || layer->interpolationValue == 0u) {
+                continue;
+            }
+            const auto it = childByIndex.find(layer->tintIndex);
+            if (it == childByIndex.end()) {
+                continue;
+            }
+            extracted.push_back(ChildBeastMarkingEntry{
+                .semanticType = it->second.semanticType,
+                .ordinalInSemantic = it->second.ordinal,
+                .texturePath = it->second.texName,
+                .color = ToRgbColor(layer->tintColor),
+                .interpolationValue = static_cast<std::uint16_t>(
+                    std::min<std::uint16_t>(100u, layer->interpolationValue))
+            });
+        }
+
+        return RemapBeastMarkingsOntoAdult(ioAdultTintLayers, extracted, adultRace, sex);
     }
 
 }  // namespace MORWHA::Engine

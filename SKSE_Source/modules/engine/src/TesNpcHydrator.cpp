@@ -1183,6 +1183,10 @@ namespace MORWHA::Engine {
         }
         std::array<RE::BGSHeadPart*, static_cast<std::size_t>(RE::BGSHeadPart::HeadPartType::kTotal)> selectedParts{};
         std::vector<RE::BGSHeadPart*> extendedParts;
+        const bool allowCrossRaceCompatibleParts =
+            (spec.donorMode == Foundation::DonorMode::TwoDonorOffspring) ||
+            !spec.secondaryRaceRef.IsEmpty() ||
+            (spec.chimeraTier > 0u);
         for (const auto& hpRef : spec.headParts) {
             auto* part = ResolvePluginForm<RE::BGSHeadPart>(hpRef);
             if (!part) {
@@ -1194,7 +1198,7 @@ namespace MORWHA::Engine {
                     spec.sex,
                     activeTopology,
                     smpLoaded,
-                    spec.donorMode == Foundation::DonorMode::TwoDonorOffspring)) {
+                    allowCrossRaceCompatibleParts)) {
                 MORWHA_LOG_DEBUG(
                     "HydrateTesNpc: Dropped out-of-pool persisted headPart {:08X} ('{}') on {:08X}",
                     part->GetFormID(),

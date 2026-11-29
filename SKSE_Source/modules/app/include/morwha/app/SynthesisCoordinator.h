@@ -76,6 +76,13 @@ namespace MORWHA::App {
             RE::Actor* targetActor,
             const MortalRerollRequest& request);
 
+        [[nodiscard]] MortalSpawnOutcome GrowUpMortal(const MortalGrowUpRequest& request);
+
+        [[nodiscard]] RE::Actor* GrowUpMortalJson(
+            RE::Actor* childActor,
+            RE::Actor* anchor,
+            std::string_view optionsJson);
+
         [[nodiscard]] std::optional<Engine::ResolvedEngineHeritage> QueryMortalHeritage(
             RE::TESForm* targetActorOrBaseNpc) const;
 

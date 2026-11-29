@@ -2,6 +2,7 @@
 
 #include "morwha/app/MortalOverridesApplier.h"
 #include "morwha/core/MorwhaCore.h"
+#include "morwha/engine/AdultMaturationBuilder.h"
 #include "morwha/engine/AgeProfileResolver.h"
 #include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
@@ -17,12 +18,14 @@
 #include "morwha/engine/MortalHeritageKeywordService.h"
 #include "morwha/engine/Mortal3dSyncService.h"
 #include "morwha/engine/MortalSpawner.h"
+#include "morwha/engine/PartialRerollApplier.h"
 #include "morwha/engine/SkseSerializationCallbacks.h"
 #include "morwha/engine/TesNpcHydrator.h"
 #include "morwha/engine/TriProjectorCache.h"
 #include "morwha/state/DynamicNpcRegistry.h"
 #include "morwha/state/MortalRequestJson.h"
 #include "morwha/state/MorwhaIniConfig.h"
+#include "morwha/state/RerollPartMask.h"
 #include "morwha/state/SessionEpoch.h"
 
 #include <RE/C/Console.h>
@@ -348,8 +351,9 @@ namespace MORWHA::App {
                     primaryRace, spec.sex) != Foundation::TopologyPool::HighPolyHead) {
                 activeTopo = Foundation::TopologyPool::Vanilla;
             }
+            const Foundation::Seed64 earSeed = spec.earMorphSeed.value_or(spec.seed);
             auto deltas = Engine::TriProjectorCache::GetSingleton().ComputeSpecCrossRaceEarDeltas(
-                primaryRace, secondaryRace, spec.sex, activeTopo, spec.seed);
+                primaryRace, secondaryRace, spec.sex, activeTopo, earSeed);
             if (deltas.empty()) {
                 return nullptr;
             }
@@ -531,10 +535,15 @@ namespace MORWHA::App {
         Engine::HybridSkinService::GetSingleton().UpdateSettings(parsed);
 
         MORWHA_LOG_INFO(
-            "SynthesisCoordinator: {} '{}' (warnings={}, chimeraTier={}, hybridSkins={}({}), khajiit=[eyes={},ears={},teeth={},tails={},hyb={}], argonian=[eyes={},horns={},teeth={},tails={},hyb={}])",
+            "SynthesisCoordinator: {} '{}' (warnings={}, makeup={:.2f} [lip={:.2f},liner={:.2f},blush={:.2f},shadow={:.2f}], chimeraTier={}, hybridSkins={}({}), khajiit=[eyes={},ears={},teeth={},tails={},hyb={}], argonian=[eyes={},horns={},teeth={},tails={},hyb={}])",
             iniRes.createdDefault ? "Created default INI" : "Loaded INI",
             State::kDefaultMorwhaIniPath,
             iniRes.warningCount,
+            parsed.makeup.intensity,
+            parsed.makeup.lipOpacityScale,
+            parsed.makeup.eyelinerOpacityScale,
+            parsed.makeup.blushOpacityScale,
+            parsed.makeup.eyeshadowOpacityScale,
             static_cast<unsigned>(parsed.beastChimeraTier),
             parsed.enableGeneratedHybridSkins,
             State::GeneratedSkinResolutionToString(parsed.generatedSkinResolution),
@@ -1163,22 +1172,28 @@ namespace MORWHA::App {
             existingSpec = *it;
         }
 
+        const bool isPartialReroll = (request.rerollParts != 0u);
+        const bool needCandidateSynthesis =
+            !isPartialReroll || State::RerollMaskRequiresCandidateSynthesis(request.rerollParts);
+
         Foundation::Seed64 newSeed = NextSeed();
         if (newSeed == existingSpec.seed) {
             newSeed = NextSeed();
         }
 
         Foundation::Sex targetSex = existingSpec.sex;
-        if (request.sexOverride == 0) {
-            targetSex = Foundation::Sex::Male;
-        } else if (request.sexOverride > 0) {
-            targetSex = Foundation::Sex::Female;
-        } else if (request.sexOverride <= -2) {
-            targetSex = Core::ChooseRandomSex(newSeed);
+        if (!isPartialReroll) {
+            if (request.sexOverride == 0) {
+                targetSex = Foundation::Sex::Male;
+            } else if (request.sexOverride > 0) {
+                targetSex = Foundation::Sex::Female;
+            } else if (request.sexOverride <= -2) {
+                targetSex = Core::ChooseRandomSex(newSeed);
+            }
         }
 
         const Foundation::AgeBracket targetAgeBracket =
-            (request.ageBracketOverride != Foundation::AgeBracket::Auto)
+            (!isPartialReroll && request.ageBracketOverride != Foundation::AgeBracket::Auto)
                 ? request.ageBracketOverride
                 : existingSpec.ageBracket;
 
@@ -1197,163 +1212,209 @@ namespace MORWHA::App {
         Foundation::FormRawId resolvedDonorAId = linkOpt->donorARefId;
         Foundation::FormRawId resolvedDonorBId = linkOpt->donorBRefId;
         std::optional<State::DynamicNpcSpec> newSpecOpt;
-        RE::TESRace* targetRace = nullptr;
+        RE::TESRace* targetRace = lockedCurrentRace;
 
-        if (existingSpec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) {
-            RE::TESRace* requestedRace =
-                request.raceOverride ? request.raceOverride : lockedCurrentRace;
-            if (wantChild) {
-                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
-                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
-                    requestedRace, targetSex, newSeed, &missingReason);
-                if (!targetRace) {
-                    ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(ZeroDonor/Child)");
-                    return false;
+        if (needCandidateSynthesis) {
+            RE::TESRace* effectiveRaceOverride = isPartialReroll ? nullptr : request.raceOverride;
+            const bool effectiveRerollRace = !isPartialReroll && request.rerollRaceFromDonors;
+
+            if (existingSpec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) {
+                RE::TESRace* requestedRace =
+                    effectiveRaceOverride ? effectiveRaceOverride : lockedCurrentRace;
+                if (wantChild) {
+                    Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                    targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
+                        requestedRace, targetSex, newSeed, &missingReason);
+                    if (!targetRace) {
+                        ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(ZeroDonor/Child)");
+                        return false;
+                    }
+                } else {
+                    if (requestedRace && Engine::IsEffectiveChildRace(requestedRace) && !effectiveRaceOverride) {
+                        requestedRace = nullptr;
+                    }
+                    targetRace = ResolveTargetRace(requestedRace, targetSex);
+                    if (!targetRace) {
+                        MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable FaceGen race for '{}'", existingSpec.slotKey);
+                        return false;
+                    }
                 }
-            } else {
-                if (requestedRace && Engine::IsEffectiveChildRace(requestedRace) && !request.raceOverride) {
-                    requestedRace = nullptr;
-                }
-                targetRace = ResolveTargetRace(requestedRace, targetSex);
-                if (!targetRace) {
-                    MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable FaceGen race for '{}'", existingSpec.slotKey);
-                    return false;
-                }
-            }
-            newSpecOpt = Engine::BuildZeroDonorSpec(
-                existingSpec.slotKey,
-                resolvedName,
-                targetRace,
-                targetSex,
-                newSeed,
-                GetSettings(),
-                targetAgeBracket);
-        } else if (existingSpec.donorMode == Foundation::DonorMode::OneDonorRelative) {
-            const auto donorAOpt = ResolveStoredDonor(
-                linkOpt->donorARefId, existingSpec.donorARef, existingSpec.donorASlotKey, resolvedDonorAId);
-            if (!donorAOpt) {
-                MORWHA_LOG_ERROR(
-                    "RerollMortal: Stored donorA for '{}' (actor {:08X}) could not be resolved",
+                newSpecOpt = Engine::BuildZeroDonorSpec(
                     existingSpec.slotKey,
-                    targetActor->GetFormID());
-                return false;
-            }
-            RE::TESRace* requestedRace = nullptr;
-            if (request.raceOverride) {
-                requestedRace = request.raceOverride;
-            } else if (!request.rerollRaceFromDonors &&
-                       lockedCurrentRace &&
-                       (Engine::IsEffectiveChildRace(lockedCurrentRace) == wantChild)) {
-                requestedRace = lockedCurrentRace;
-            } else {
-                requestedRace = donorAOpt->race;
-            }
-            if (wantChild) {
-                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
-                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
-                    requestedRace ? requestedRace : donorAOpt->race, targetSex, newSeed, &missingReason);
-                if (!targetRace) {
-                    ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(OneDonor/Child)");
-                    return false;
-                }
-            } else {
-                targetRace = requestedRace ? UnwrapMortalSynthesisRace(requestedRace, targetSex) : nullptr;
-                if (!targetRace) {
-                    targetRace = UnwrapMortalSynthesisRace(donorAOpt->race, targetSex);
-                }
-                if (!targetRace) {
-                    targetRace = ResolveTargetRace(nullptr, targetSex);
-                }
-                if (!targetRace) {
-                    MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
-                    return false;
-                }
-            }
-            newSpecOpt = Engine::BuildOneDonorRelativeSpec(
-                existingSpec.slotKey,
-                resolvedName,
-                *donorAOpt,
-                targetRace,
-                targetSex,
-                newSeed,
-                GetSettings(),
-                targetAgeBracket);
-        } else {
-            const auto donorAOpt = ResolveStoredDonor(
-                linkOpt->donorARefId, existingSpec.donorARef, existingSpec.donorASlotKey, resolvedDonorAId);
-            const auto donorBOpt = ResolveStoredDonor(
-                linkOpt->donorBRefId, existingSpec.donorBRef, existingSpec.donorBSlotKey, resolvedDonorBId);
-            if (!donorAOpt || !donorBOpt) {
-                MORWHA_LOG_ERROR(
-                    "RerollMortal: Stored parents for '{}' (actor {:08X}, donorA={}, donorB={}) could not be resolved",
-                    existingSpec.slotKey,
-                    targetActor->GetFormID(),
-                    donorAOpt.has_value(),
-                    donorBOpt.has_value());
-                return false;
-            }
-            const auto settings = GetSettings();
-            const bool keepLockedRace =
-                !request.rerollRaceFromDonors &&
-                lockedCurrentRace &&
-                (Engine::IsEffectiveChildRace(lockedCurrentRace) == wantChild);
-            RE::TESRace* requestedRace =
-                request.raceOverride ? request.raceOverride : (keepLockedRace ? lockedCurrentRace : nullptr);
-            Core::InheritedParentSlot forcedRaceParent{};
-            if (wantChild) {
-                const auto chimeraPlan = Core::ResolveChimeraPlan(
-                    donorAOpt->phenotype.raceGroup,
-                    donorBOpt->phenotype.raceGroup,
-                    settings.beastChimeraTier,
-                    Engine::QueryActiveChimeraTierAvailability(settings, targetSex, /*isJuvenileTarget=*/true),
-                    newSeed);
-                Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
-                targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveTwoDonorChildRace(
-                    donorAOpt->race,
-                    donorBOpt->race,
-                    requestedRace,
-                    chimeraPlan.effectiveTier,
+                    resolvedName,
+                    targetRace,
                     targetSex,
                     newSeed,
-                    forcedRaceParent,
-                    &missingReason);
-                if (!targetRace) {
-                    ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(TwoDonor/Child)");
+                    GetSettings(),
+                    targetAgeBracket);
+            } else if (existingSpec.donorMode == Foundation::DonorMode::OneDonorRelative) {
+                const auto donorAOpt = ResolveStoredDonor(
+                    linkOpt->donorARefId, existingSpec.donorARef, existingSpec.donorASlotKey, resolvedDonorAId);
+                if (!donorAOpt) {
+                    MORWHA_LOG_ERROR(
+                        "RerollMortal: Stored donorA for '{}' (actor {:08X}) could not be resolved",
+                        existingSpec.slotKey,
+                        targetActor->GetFormID());
                     return false;
                 }
+                RE::TESRace* requestedRace = nullptr;
+                if (effectiveRaceOverride) {
+                    requestedRace = effectiveRaceOverride;
+                } else if (!effectiveRerollRace &&
+                           lockedCurrentRace &&
+                           (Engine::IsEffectiveChildRace(lockedCurrentRace) == wantChild)) {
+                    requestedRace = lockedCurrentRace;
+                } else {
+                    requestedRace = donorAOpt->race;
+                }
+                if (wantChild) {
+                    Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                    targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
+                        requestedRace ? requestedRace : donorAOpt->race, targetSex, newSeed, &missingReason);
+                    if (!targetRace) {
+                        ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(OneDonor/Child)");
+                        return false;
+                    }
+                } else {
+                    targetRace = requestedRace ? UnwrapMortalSynthesisRace(requestedRace, targetSex) : nullptr;
+                    if (!targetRace) {
+                        targetRace = UnwrapMortalSynthesisRace(donorAOpt->race, targetSex);
+                    }
+                    if (!targetRace) {
+                        targetRace = ResolveTargetRace(nullptr, targetSex);
+                    }
+                    if (!targetRace) {
+                        MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
+                        return false;
+                    }
+                }
+                newSpecOpt = Engine::BuildOneDonorRelativeSpec(
+                    existingSpec.slotKey,
+                    resolvedName,
+                    *donorAOpt,
+                    targetRace,
+                    targetSex,
+                    newSeed,
+                    GetSettings(),
+                    targetAgeBracket);
             } else {
-                AssignTwoDonorTargetRace(
-                    requestedRace, *donorAOpt, *donorBOpt, targetSex, newSeed, settings, targetRace, forcedRaceParent);
-                if (!targetRace) {
-                    MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
+                const auto donorAOpt = ResolveStoredDonor(
+                    linkOpt->donorARefId, existingSpec.donorARef, existingSpec.donorASlotKey, resolvedDonorAId);
+                const auto donorBOpt = ResolveStoredDonor(
+                    linkOpt->donorBRefId, existingSpec.donorBRef, existingSpec.donorBSlotKey, resolvedDonorBId);
+                if (!donorAOpt || !donorBOpt) {
+                    MORWHA_LOG_ERROR(
+                        "RerollMortal: Stored parents for '{}' (actor {:08X}, donorA={}, donorB={}) could not be resolved",
+                        existingSpec.slotKey,
+                        targetActor->GetFormID(),
+                        donorAOpt.has_value(),
+                        donorBOpt.has_value());
                     return false;
                 }
+                const auto settings = GetSettings();
+                const bool keepLockedRace =
+                    !effectiveRerollRace &&
+                    lockedCurrentRace &&
+                    (Engine::IsEffectiveChildRace(lockedCurrentRace) == wantChild);
+                RE::TESRace* requestedRace =
+                    effectiveRaceOverride ? effectiveRaceOverride : (keepLockedRace ? lockedCurrentRace : nullptr);
+                Core::InheritedParentSlot forcedRaceParent{};
+                if (wantChild) {
+                    const auto chimeraPlan = Core::ResolveChimeraPlan(
+                        donorAOpt->phenotype.raceGroup,
+                        donorBOpt->phenotype.raceGroup,
+                        settings.beastChimeraTier,
+                        Engine::QueryActiveChimeraTierAvailability(settings, targetSex, /*isJuvenileTarget=*/true),
+                        newSeed);
+                    Core::MissingChildRaceReason missingReason = Core::MissingChildRaceReason::None;
+                    targetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveTwoDonorChildRace(
+                        donorAOpt->race,
+                        donorBOpt->race,
+                        requestedRace,
+                        chimeraPlan.effectiveTier,
+                        targetSex,
+                        newSeed,
+                        forcedRaceParent,
+                        &missingReason);
+                    if (!targetRace) {
+                        ReportMissingChildRaceAndAbort(missingReason, "RerollMortal(TwoDonor/Child)");
+                        return false;
+                    }
+                } else {
+                    AssignTwoDonorTargetRace(
+                        requestedRace, *donorAOpt, *donorBOpt, targetSex, newSeed, settings, targetRace, forcedRaceParent);
+                    if (!targetRace) {
+                        MORWHA_LOG_ERROR("RerollMortal: Failed to resolve playable race for '{}'", existingSpec.slotKey);
+                        return false;
+                    }
+                }
+                newSpecOpt = Engine::BuildTwoDonorOffspringSpec(
+                    existingSpec.slotKey,
+                    resolvedName,
+                    *donorAOpt,
+                    *donorBOpt,
+                    targetRace,
+                    forcedRaceParent,
+                    targetSex,
+                    newSeed,
+                    settings,
+                    targetAgeBracket);
             }
-            newSpecOpt = Engine::BuildTwoDonorOffspringSpec(
-                existingSpec.slotKey,
-                resolvedName,
-                *donorAOpt,
-                *donorBOpt,
+
+            if (!newSpecOpt) {
+                MORWHA_LOG_ERROR("RerollMortal: Spec synthesis failed for '{}'", existingSpec.slotKey);
+                return false;
+            }
+        }
+
+        std::string partialDetailNote;
+        if (isPartialReroll) {
+            if (!targetRace) {
+                MORWHA_LOG_ERROR("RerollMortal: Could not resolve target race for partial reroll of '{}'", existingSpec.slotKey);
+                return false;
+            }
+            State::DynamicNpcSpec merged = existingSpec;
+            merged.displayName = resolvedName;
+            const auto partialRes = Engine::ApplyPartialRerollToSpec(
+                merged,
+                newSpecOpt.has_value() ? &(*newSpecOpt) : nullptr,
+                request.rerollParts,
                 targetRace,
-                forcedRaceParent,
-                targetSex,
-                newSeed,
-                settings,
-                targetAgeBracket);
+                GetSettings(),
+                newSeed);
+            if (!partialRes.ok) {
+                MORWHA_LOG_ERROR("RerollMortal: Partial reroll failed for '{}'", existingSpec.slotKey);
+                return false;
+            }
+            if (!partialRes.changed) {
+                const std::string partsStr = State::FormatRerollPartMask(request.rerollParts);
+                MORWHA_LOG_INFO(
+                    "RerollMortal: Partial reroll [{}] on '{}' actor={:08X} produced no change ({})",
+                    partsStr,
+                    existingSpec.slotKey,
+                    targetActor->GetFormID(),
+                    partialRes.note);
+                if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                    console->Print(
+                        "MORWHA: No changes applied for '%s' [%s] (%s).",
+                        existingSpec.displayName.c_str(),
+                        partsStr.c_str(),
+                        partialRes.note.c_str());
+                }
+                return true;
+            }
+            partialDetailNote = partialRes.note;
+            newSpecOpt = std::move(merged);
+            ApplyMortalOverridesToSpec(*newSpecOpt, request.archetype, request.ai, request.stats);
+        } else {
+            newSpecOpt->committed = existingSpec.committed;
+            newSpecOpt->donorARef = existingSpec.donorARef;
+            newSpecOpt->donorBRef = existingSpec.donorBRef;
+            newSpecOpt->donorASlotKey = existingSpec.donorASlotKey;
+            newSpecOpt->donorBSlotKey = existingSpec.donorBSlotKey;
+            CopyPreservedArchetypeAndStats(existingSpec, *newSpecOpt);
+            ApplyMortalOverridesToSpec(*newSpecOpt, request.archetype, request.ai, request.stats);
         }
-
-        if (!newSpecOpt) {
-            MORWHA_LOG_ERROR("RerollMortal: Spec synthesis failed for '{}'", existingSpec.slotKey);
-            return false;
-        }
-
-        newSpecOpt->committed = existingSpec.committed;
-        newSpecOpt->donorARef = existingSpec.donorARef;
-        newSpecOpt->donorBRef = existingSpec.donorBRef;
-        newSpecOpt->donorASlotKey = existingSpec.donorASlotKey;
-        newSpecOpt->donorBSlotKey = existingSpec.donorBSlotKey;
-        CopyPreservedArchetypeAndStats(existingSpec, *newSpecOpt);
-        ApplyMortalOverridesToSpec(*newSpecOpt, request.archetype, request.ai, request.stats);
 
         std::string valErr;
         if (!State::ValidateDynamicNpcSpec(*newSpecOpt, &valErr)) {
@@ -1478,9 +1539,11 @@ namespace MORWHA::App {
             Engine::RefreshHydratedMortal3D(targetActor, raceToSwitch);
         }
 
+        const std::string rerolledPartsLabel = State::FormatRerollPartMask(request.rerollParts);
         MORWHA_LOG_INFO(
-            "RerollMortal: Rerolled '{}' actor={:08X} base={:08X} newSeed=0x{:016X} donors=({:08X},{:08X}) race={:08X} sex={} age={} replacedRef={}",
+            "RerollMortal: Rerolled '{}' [{}] actor={:08X} base={:08X} newSeed=0x{:016X} donors=({:08X},{:08X}) race={:08X} sex={} age={} replacedRef={}",
             newSpecOpt->slotKey,
+            rerolledPartsLabel,
             activeActor->GetFormID(),
             slot->npc->GetFormID(),
             newSpecOpt->seed.raw(),
@@ -1492,17 +1555,660 @@ namespace MORWHA::App {
             replacedActorRef);
 
         if (auto* console = RE::ConsoleLog::GetSingleton()) {
-            console->Print(
-                "MORWHA: Rerolled '%s' (Actor %08X, key '%s', donors %08X/%08X, newSeed 0x%016llX)",
-                newSpecOpt->displayName.c_str(),
-                activeActor->GetFormID(),
-                newSpecOpt->slotKey.c_str(),
-                resolvedDonorAId.raw(),
-                resolvedDonorBId.raw(),
-                static_cast<unsigned long long>(newSpecOpt->seed.raw()));
+            if (isPartialReroll) {
+                if (!partialDetailNote.empty()) {
+                    console->Print(
+                        "MORWHA: Rerolled [%s] on '%s' (Actor %08X, %s)",
+                        rerolledPartsLabel.c_str(),
+                        newSpecOpt->displayName.c_str(),
+                        activeActor->GetFormID(),
+                        partialDetailNote.c_str());
+                } else {
+                    console->Print(
+                        "MORWHA: Rerolled [%s] on '%s' (Actor %08X, key '%s')",
+                        rerolledPartsLabel.c_str(),
+                        newSpecOpt->displayName.c_str(),
+                        activeActor->GetFormID(),
+                        newSpecOpt->slotKey.c_str());
+                }
+            } else {
+                console->Print(
+                    "MORWHA: Rerolled '%s' (Actor %08X, key '%s', donors %08X/%08X, newSeed 0x%016llX)",
+                    newSpecOpt->displayName.c_str(),
+                    activeActor->GetFormID(),
+                    newSpecOpt->slotKey.c_str(),
+                    resolvedDonorAId.raw(),
+                    resolvedDonorBId.raw(),
+                    static_cast<unsigned long long>(newSpecOpt->seed.raw()));
+            }
         }
 
         return true;
+    }
+
+    MortalSpawnOutcome SynthesisCoordinator::GrowUpMortal(const MortalGrowUpRequest& request) {
+        MortalSpawnOutcome empty{};
+        if (!request.childForm || request.childForm->IsDeleted()) {
+            MORWHA_LOG_ERROR("GrowUpMortal: childForm is null or deleted");
+            return empty;
+        }
+
+        RE::Actor* childActor = request.childForm->As<RE::Actor>();
+        RE::TESNPC* childBaseNpc = childActor ? childActor->GetActorBase() : request.childForm->As<RE::TESNPC>();
+        if (!childBaseNpc) {
+            MORWHA_LOG_ERROR(
+                "GrowUpMortal: childForm {:08X} must be an Actor or base TESNPC",
+                request.childForm->GetFormID());
+            return empty;
+        }
+
+        RE::Actor* anchor = request.anchor
+            ? request.anchor
+            : (childActor ? childActor : RE::PlayerCharacter::GetSingleton());
+        if (!ValidateSpawnPreconditions(
+                "GrowUpMortal",
+                IsReady(),
+                registryCorrupt_.load(std::memory_order_acquire),
+                anchor)) {
+            return empty;
+        }
+
+        if (request.ageBracket == Foundation::AgeBracket::Child) {
+            MORWHA_LOG_ERROR("GrowUpMortal: Target ageBracket cannot be Child");
+            if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                console->Print("MORWHA: GrowUp target age must be adult (young, mature, middle, or elder).");
+            }
+            return empty;
+        }
+        const Foundation::AgeBracket targetAdultAge =
+            (request.ageBracket == Foundation::AgeBracket::Auto)
+                ? Foundation::AgeBracket::YoungAdult
+                : request.ageBracket;
+
+        RE::TESForm* explicitParentA = request.parentA;
+        RE::TESForm* explicitParentB = request.parentB;
+        if (!explicitParentA && explicitParentB) {
+            std::swap(explicitParentA, explicitParentB);
+        }
+        if (explicitParentA && explicitParentB && explicitParentA == explicitParentB) {
+            MORWHA_LOG_ERROR("GrowUpMortal: parentA and parentB cannot be the same form");
+            if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                console->Print("MORWHA: parentA and parentB must be two distinct actors.");
+            }
+            return empty;
+        }
+
+        auto matchForcedParentSlot = [&](RE::TESRace* adultTargetRace,
+                                         const Engine::ExtractedEngineDonor& dA,
+                                         const Engine::ExtractedEngineDonor& dB,
+                                         Foundation::Seed64 seed) -> Core::InheritedParentSlot {
+            const Foundation::FormRawId targetId{ adultTargetRace->GetFormID() };
+            if (targetId == dA.phenotype.raceId && targetId != dB.phenotype.raceId) {
+                return Core::InheritedParentSlot::ParentA;
+            }
+            if (targetId == dB.phenotype.raceId && targetId != dA.phenotype.raceId) {
+                return Core::InheritedParentSlot::ParentB;
+            }
+            const auto& catalog = Engine::ChildRaceCatalog::GetSingleton();
+            const std::string targetStem = catalog.ClassifyRaceAncestryStem(adultTargetRace);
+            const std::string stemA = catalog.ClassifyRaceAncestryStem(dA.race);
+            const std::string stemB = catalog.ClassifyRaceAncestryStem(dB.race);
+            if (!targetStem.empty()) {
+                if (targetStem == stemA && targetStem != stemB) {
+                    return Core::InheritedParentSlot::ParentA;
+                }
+                if (targetStem == stemB && targetStem != stemA) {
+                    return Core::InheritedParentSlot::ParentB;
+                }
+            }
+            const auto targetGroup = Engine::ResolveRaceGroup(adultTargetRace);
+            if (targetGroup == dA.phenotype.raceGroup && targetGroup != dB.phenotype.raceGroup) {
+                return Core::InheritedParentSlot::ParentA;
+            }
+            if (targetGroup == dB.phenotype.raceGroup && targetGroup != dA.phenotype.raceGroup) {
+                return Core::InheritedParentSlot::ParentB;
+            }
+            return Core::ChooseOffspringRaceParent(seed);
+        };
+
+        const auto settings = GetSettings();
+
+        // Check whether childForm is an existing MORWHA-tracked mortal.
+        std::optional<State::SpawnedMortalLink> linkOpt;
+        std::string trackedSlotKey;
+        if (childActor) {
+            linkOpt = Serialization::FindActiveLinkByActor(
+                Foundation::FormRawId{ childActor->GetFormID() });
+            if (linkOpt && !linkOpt->slotKey.empty()) {
+                trackedSlotKey = linkOpt->slotKey;
+            }
+        }
+        std::optional<State::DynamicNpcSpec> existingSpecOpt;
+        {
+            std::lock_guard lock(registryMutex_);
+            if (trackedSlotKey.empty()) {
+                if (const auto mapIt = hydratedNpcToSlotKey_.find(childBaseNpc->GetFormID());
+                    mapIt != hydratedNpcToSlotKey_.end()) {
+                    trackedSlotKey = mapIt->second;
+                }
+            }
+            if (!trackedSlotKey.empty()) {
+                const auto it = std::ranges::find_if(specs_, [&](const auto& existing) {
+                    return existing.slotKey == trackedSlotKey;
+                });
+                if (it != specs_.end()) {
+                    existingSpecOpt = *it;
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------------
+        // Path A: Existing MORWHA-spawned child -> deterministic adult maturation
+        // -------------------------------------------------------------------------
+        if (existingSpecOpt.has_value()) {
+            const State::DynamicNpcSpec& existingSpec = *existingSpecOpt;
+            RE::TESRace* currentChildRace = Engine::ResolvePluginForm<RE::TESRace>(existingSpec.raceRef);
+            if (!currentChildRace) {
+                currentChildRace = childActor ? childActor->GetRace() : childBaseNpc->GetRace();
+            }
+            const bool isChildMortal =
+                (existingSpec.ageBracket == Foundation::AgeBracket::Child) ||
+                Engine::IsEffectiveChildRace(currentChildRace);
+            if (!isChildMortal) {
+                MORWHA_LOG_WARN(
+                    "GrowUpMortal: MORWHA mortal '{}' ({:08X}) is already an adult; use UpdateMortal to change adult age",
+                    existingSpec.slotKey,
+                    request.childForm->GetFormID());
+                if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                    console->Print(
+                        "MORWHA: '%s' is already an adult (use UpdateMortal / mspawn reroll to adjust adult age).",
+                        existingSpec.displayName.c_str());
+                }
+                return empty;
+            }
+
+            std::optional<Engine::ExtractedEngineDonor> donorAOpt;
+            std::optional<Engine::ExtractedEngineDonor> donorBOpt;
+            State::PluginFormRef outDonorARef{};
+            State::PluginFormRef outDonorBRef{};
+            std::string outDonorASlotKey{};
+            std::string outDonorBSlotKey{};
+            Foundation::FormRawId resolvedDonorAId{};
+            Foundation::FormRawId resolvedDonorBId{};
+
+            if (explicitParentA && explicitParentB) {
+                donorAOpt = ExtractDonorFromForm(explicitParentA);
+                donorBOpt = ExtractDonorFromForm(explicitParentB);
+                if (!donorAOpt || !donorBOpt) {
+                    MORWHA_LOG_ERROR(
+                        "GrowUpMortal: Failed to extract caller-supplied parents (A={}, B={})",
+                        donorAOpt.has_value(),
+                        donorBOpt.has_value());
+                    return empty;
+                }
+                PopulateDonorProvenanceFromForm(
+                    explicitParentA, *donorAOpt, outDonorARef, outDonorASlotKey, resolvedDonorAId);
+                PopulateDonorProvenanceFromForm(
+                    explicitParentB, *donorBOpt, outDonorBRef, outDonorBSlotKey, resolvedDonorBId);
+            } else if (explicitParentA) {
+                donorAOpt = ExtractDonorFromForm(explicitParentA);
+                if (!donorAOpt) {
+                    MORWHA_LOG_ERROR(
+                        "GrowUpMortal: Failed to extract caller-supplied parentA {:08X}",
+                        explicitParentA->GetFormID());
+                    return empty;
+                }
+                PopulateDonorProvenanceFromForm(
+                    explicitParentA, *donorAOpt, outDonorARef, outDonorASlotKey, resolvedDonorAId);
+                // If stored child had a second distinct donor, preserve it as parentB when resolvable.
+                if (existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
+                    Foundation::FormRawId candBId{};
+                    const auto storedB = ResolveStoredDonor(
+                        linkOpt ? linkOpt->donorBRefId : Foundation::FormRawId{},
+                        existingSpec.donorBRef,
+                        existingSpec.donorBSlotKey,
+                        candBId);
+                    if (storedB && storedB->baseNpc != donorAOpt->baseNpc) {
+                        donorBOpt = storedB;
+                        outDonorBRef = existingSpec.donorBRef;
+                        outDonorBSlotKey = existingSpec.donorBSlotKey;
+                        resolvedDonorBId = candBId;
+                    }
+                }
+            } else {
+                if (existingSpec.donorMode == Foundation::DonorMode::OneDonorRelative ||
+                    existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
+                    donorAOpt = ResolveStoredDonor(
+                        linkOpt ? linkOpt->donorARefId : Foundation::FormRawId{},
+                        existingSpec.donorARef,
+                        existingSpec.donorASlotKey,
+                        resolvedDonorAId);
+                    if (donorAOpt) {
+                        outDonorARef = existingSpec.donorARef;
+                        outDonorASlotKey = existingSpec.donorASlotKey;
+                    }
+                }
+                if (existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
+                    donorBOpt = ResolveStoredDonor(
+                        linkOpt ? linkOpt->donorBRefId : Foundation::FormRawId{},
+                        existingSpec.donorBRef,
+                        existingSpec.donorBSlotKey,
+                        resolvedDonorBId);
+                    if (donorBOpt) {
+                        outDonorBRef = existingSpec.donorBRef;
+                        outDonorBSlotKey = existingSpec.donorBSlotKey;
+                    }
+                    if (!donorAOpt && donorBOpt) {
+                        donorAOpt = std::move(donorBOpt);
+                        donorBOpt.reset();
+                        outDonorARef = std::move(outDonorBRef);
+                        outDonorASlotKey = std::move(outDonorBSlotKey);
+                        resolvedDonorAId = resolvedDonorBId;
+                        outDonorBRef = {};
+                        outDonorBSlotKey.clear();
+                        resolvedDonorBId = {};
+                    }
+                }
+            }
+
+            const Foundation::Seed64 effectiveSeed =
+                !request.seed.IsNull()
+                    ? request.seed
+                    : (!existingSpec.seed.IsNull() ? existingSpec.seed : NextSeed());
+
+            RE::TESRace* adultTargetRace = nullptr;
+            if (request.raceOverride) {
+                adultTargetRace = UnwrapMortalSynthesisRace(request.raceOverride, existingSpec.sex);
+            }
+            if (!adultTargetRace) {
+                adultTargetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveAdultRaceForChildRace(
+                    currentChildRace,
+                    existingSpec.sex,
+                    donorAOpt ? donorAOpt->race : nullptr,
+                    donorBOpt ? donorBOpt->race : nullptr,
+                    effectiveSeed);
+            }
+            if (!adultTargetRace) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal: Failed to resolve playable adult race for child '{}'",
+                    existingSpec.slotKey);
+                return empty;
+            }
+
+            const Core::InheritedParentSlot forcedParent =
+                (donorAOpt && donorBOpt)
+                    ? matchForcedParentSlot(adultTargetRace, *donorAOpt, *donorBOpt, effectiveSeed)
+                    : Core::InheritedParentSlot::ParentA;
+
+            const bool doInPlaceUpgrade =
+                request.replaceChild && (childActor != nullptr) && linkOpt.has_value();
+
+            std::string targetSlotKey;
+            Foundation::Seed64 reservedSeed = effectiveSeed;
+            if (doInPlaceUpgrade) {
+                targetSlotKey = existingSpec.slotKey;
+            } else {
+                const std::string prefix = SanitizeSlotKeyPrefix(
+                    request.slotKeyPrefix, "grown_mortal");
+                (void)ReserveSlotKeyAndSeed(prefix, effectiveSeed, targetSlotKey, reservedSeed);
+            }
+
+            const std::string resolvedName = !request.displayName.empty()
+                ? request.displayName
+                : (!existingSpec.displayName.empty() ? existingSpec.displayName : "Grown Mortal");
+
+            auto adultSpecOpt = Engine::BuildGrownUpAdultSpecFromMorwhaChild(
+                targetSlotKey,
+                resolvedName,
+                existingSpec,
+                donorAOpt ? &(*donorAOpt) : nullptr,
+                donorBOpt ? &(*donorBOpt) : nullptr,
+                adultTargetRace,
+                forcedParent,
+                reservedSeed,
+                settings,
+                targetAdultAge);
+            if (!adultSpecOpt) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal: Adult maturation spec synthesis failed for MORWHA child '{}'",
+                    existingSpec.slotKey);
+                return empty;
+            }
+
+            adultSpecOpt->donorARef = std::move(outDonorARef);
+            adultSpecOpt->donorBRef = std::move(outDonorBRef);
+            adultSpecOpt->donorASlotKey = std::move(outDonorASlotKey);
+            adultSpecOpt->donorBSlotKey = std::move(outDonorBSlotKey);
+
+            // Preserve custom non-child factions/perks/spells/crimeFaction while resetting child class/outfit/AI/stats.
+            CopyPreservedArchetypeAndStats(existingSpec, *adultSpecOpt);
+            adultSpecOpt->forcePersist = request.forcePersist;
+            ApplyMortalOverridesToSpec(*adultSpecOpt, request.archetype, request.ai, request.stats);
+
+            if (!doInPlaceUpgrade) {
+                auto outcome = PersistHydrateAndSpawn(
+                    *adultSpecOpt, adultTargetRace, anchor, resolvedDonorAId, resolvedDonorBId);
+                if (outcome.actor && request.replaceChild && childActor) {
+                    outcome.actor->SetAngle(childActor->GetAngle());
+                    if (RE::Console::GetSelectedRef().get() == childActor) {
+                        if (auto* ui = RE::UI::GetSingleton()) {
+                            if (auto consoleMenu = ui->GetMenu<RE::Console>()) {
+                                consoleMenu->SetSelectedRef(outcome.actor);
+                            }
+                        }
+                    }
+                    childActor->Disable();
+                    if ((childActor->GetFormID() & 0xFF000000u) == 0xFF000000u) {
+                        childActor->SetDelete(true);
+                    }
+                }
+                return outcome;
+            }
+
+            // In-place upgrade of existing MORWHA child slot:
+            adultSpecOpt->committed = existingSpec.committed;
+            std::string valErr;
+            if (!State::ValidateDynamicNpcSpec(*adultSpecOpt, &valErr)) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal: Adult spec '{}' failed validation: {}",
+                    adultSpecOpt->slotKey,
+                    valErr);
+                return empty;
+            }
+
+            const auto slot =
+                Engine::DpfClient::GetSingleton().AcquireOrRecoverNpcSlot(existingSpec.slotKey);
+            if (!slot || !slot->npc) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal: Failed to acquire DPF slot for '{}'", existingSpec.slotKey);
+                return empty;
+            }
+
+            State::DynamicNpcSpec previousSpec{};
+            {
+                std::lock_guard lock(registryMutex_);
+                const auto it = std::ranges::find_if(specs_, [&](const auto& existing) {
+                    return existing.slotKey == existingSpec.slotKey;
+                });
+                if (it == specs_.end()) {
+                    MORWHA_LOG_ERROR(
+                        "GrowUpMortal: SlotKey '{}' vanished before save", existingSpec.slotKey);
+                    return empty;
+                }
+                previousSpec = *it;
+                *it = *adultSpecOpt;
+                std::string saveErr;
+                if (!State::SaveRegistryAtomic(State::kDefaultRegistryPath, specs_, &saveErr)) {
+                    *it = previousSpec;
+                    MORWHA_LOG_ERROR(
+                        "GrowUpMortal: Failed to save '{}' atomically: {}",
+                        existingSpec.slotKey,
+                        saveErr);
+                    return empty;
+                }
+            }
+
+            slot->npc->skin = nullptr;
+            slot->npc->farSkin = nullptr;
+            if (const auto numKws = slot->npc->GetNumKeywords(); numKws > 0u) {
+                std::vector<RE::BGSKeyword*> existingKws(
+                    slot->npc->keywords, slot->npc->keywords + numKws);
+                (void)slot->npc->RemoveKeywords(existingKws);
+            }
+
+            if (!Engine::HydrateTesNpc(slot->npc, *adultSpecOpt, /*isMidSession=*/true)) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal: Failed to re-hydrate TESNPC {:08X} ('{}') as adult",
+                    slot->npc->GetFormID(),
+                    existingSpec.slotKey);
+                return empty;
+            }
+            {
+                std::lock_guard lock(registryMutex_);
+                hydratedNpcToSlotKey_[slot->npc->GetFormID()] = adultSpecOpt->slotKey;
+            }
+
+            Engine::Mortal3dSyncService::GetSingleton().RegisterHydratedNpc(
+                slot->npc->GetFormID(),
+                adultSpecOpt->slotKey,
+                adultSpecOpt->hairColor,
+                Foundation::RgbColor{
+                    slot->npc->bodyTintColor.red,
+                    slot->npc->bodyTintColor.green,
+                    slot->npc->bodyTintColor.blue
+                },
+                adultSpecOpt->tailColor,
+                adultSpecOpt->hornColor,
+                ResolveSpecEarHairTint(*adultSpecOpt),
+                ResolveSpecEarMorphDeltas(*adultSpecOpt));
+
+            const RE::NiPoint3 savedAngle = childActor->GetAngle();
+            const bool wasConsoleSelected = (RE::Console::GetSelectedRef().get() == childActor);
+            const State::SpawnedMortalLink oldLink = *linkOpt;
+            Serialization::UnregisterSpawnedLink(oldLink.actorRefId);
+
+            RE::Actor* replacement = Engine::SpawnHydratedMortalAtAnchor(
+                slot->npc,
+                *slot,
+                *adultSpecOpt,
+                childActor,
+                adultSpecOpt->forcePersist,
+                resolvedDonorAId,
+                resolvedDonorBId);
+            if (!replacement) {
+                Serialization::RegisterSpawnedLink(oldLink);
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal: Failed to spawn replacement adult for '{}'",
+                    adultSpecOpt->slotKey);
+                return empty;
+            }
+
+            replacement->SetAngle(savedAngle);
+            Engine::SyncLiveActorFromSpec(replacement, slot->npc, *adultSpecOpt, /*refreshOutfit=*/false);
+            if (wasConsoleSelected) {
+                if (auto* ui = RE::UI::GetSingleton()) {
+                    if (auto consoleMenu = ui->GetMenu<RE::Console>()) {
+                        consoleMenu->SetSelectedRef(replacement);
+                    }
+                }
+            }
+            childActor->Disable();
+            childActor->SetDelete(true);
+
+            MORWHA_LOG_INFO(
+                "GrowUpMortal(MORWHA/InPlace): Grew '{}' child={:08X} -> adult={:08X} base={:08X} race={:08X} age={} seed=0x{:016X} donors=({:08X},{:08X})",
+                adultSpecOpt->slotKey,
+                childActor->GetFormID(),
+                replacement->GetFormID(),
+                slot->npc->GetFormID(),
+                adultTargetRace->GetFormID(),
+                static_cast<unsigned>(adultSpecOpt->ageBracket),
+                adultSpecOpt->seed.raw(),
+                resolvedDonorAId.raw(),
+                resolvedDonorBId.raw());
+
+            if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                console->Print(
+                    "MORWHA: Grew up '%s' -> Adult %08X (Base %08X, key '%s', in-place)",
+                    adultSpecOpt->displayName.c_str(),
+                    replacement->GetFormID(),
+                    slot->npc->GetFormID(),
+                    adultSpecOpt->slotKey.c_str());
+            }
+
+            MortalSpawnOutcome outcome{};
+            outcome.actor = replacement;
+            outcome.baseNpc = slot->npc;
+            outcome.resolvedRace = adultTargetRace;
+            outcome.resolvedSex = adultSpecOpt->sex;
+            outcome.resolvedAgeBracket = adultSpecOpt->ageBracket;
+            outcome.slotKey = adultSpecOpt->slotKey;
+            return outcome;
+        }
+
+        // -------------------------------------------------------------------------
+        // Path B: External (non-MORWHA) child (Vanilla / RSC / TKAA / FMR / BF)
+        // -------------------------------------------------------------------------
+        const auto childProfileOpt = childActor
+            ? Engine::ExtractJuvenileProfile(childActor)
+            : Engine::ExtractJuvenileProfileFromBase(childBaseNpc);
+        if (!childProfileOpt) {
+            MORWHA_LOG_WARN(
+                "GrowUpMortal: Target {:08X} is not a young child race",
+                request.childForm->GetFormID());
+            if (auto* console = RE::ConsoleLog::GetSingleton()) {
+                console->Print(
+                    "MORWHA: Target %08X is not a young child (GrowUp requires a child race actor or TESNPC).",
+                    request.childForm->GetFormID());
+            }
+            return empty;
+        }
+
+        std::optional<Engine::ExtractedEngineDonor> parentAOpt;
+        std::optional<Engine::ExtractedEngineDonor> parentBOpt;
+        State::PluginFormRef outDonorARef{};
+        State::PluginFormRef outDonorBRef{};
+        std::string outDonorASlotKey{};
+        std::string outDonorBSlotKey{};
+        Foundation::FormRawId resolvedDonorAId{};
+        Foundation::FormRawId resolvedDonorBId{};
+
+        if (explicitParentA) {
+            parentAOpt = ExtractDonorFromForm(explicitParentA);
+            if (!parentAOpt) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal(External): Failed to extract parentA {:08X}",
+                    explicitParentA->GetFormID());
+                return empty;
+            }
+            PopulateDonorProvenanceFromForm(
+                explicitParentA, *parentAOpt, outDonorARef, outDonorASlotKey, resolvedDonorAId);
+        }
+        if (explicitParentB) {
+            parentBOpt = ExtractDonorFromForm(explicitParentB);
+            if (!parentBOpt) {
+                MORWHA_LOG_ERROR(
+                    "GrowUpMortal(External): Failed to extract parentB {:08X}",
+                    explicitParentB->GetFormID());
+                return empty;
+            }
+            PopulateDonorProvenanceFromForm(
+                explicitParentB, *parentBOpt, outDonorBRef, outDonorBSlotKey, resolvedDonorBId);
+        }
+
+        const Foundation::Seed64 effectiveSeed =
+            !request.seed.IsNull() ? request.seed : childProfileOpt->deterministicIdentitySeed;
+
+        RE::TESRace* adultTargetRace = nullptr;
+        if (request.raceOverride) {
+            adultTargetRace = UnwrapMortalSynthesisRace(request.raceOverride, childProfileOpt->sex);
+        }
+        if (!adultTargetRace) {
+            adultTargetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveAdultRaceForChildRace(
+                childProfileOpt->childRace,
+                childProfileOpt->sex,
+                parentAOpt ? parentAOpt->race : nullptr,
+                parentBOpt ? parentBOpt->race : nullptr,
+                effectiveSeed);
+        }
+        if (!adultTargetRace) {
+            MORWHA_LOG_ERROR(
+                "GrowUpMortal(External): Failed to resolve playable adult race for child {:08X}",
+                request.childForm->GetFormID());
+            return empty;
+        }
+
+        const Core::InheritedParentSlot forcedParent =
+            (parentAOpt && parentBOpt)
+                ? matchForcedParentSlot(adultTargetRace, *parentAOpt, *parentBOpt, effectiveSeed)
+                : Core::InheritedParentSlot::ParentA;
+
+        const std::string prefix = SanitizeSlotKeyPrefix(request.slotKeyPrefix, "grown_mortal");
+        std::string slotKey;
+        Foundation::Seed64 reservedSeed{};
+        (void)ReserveSlotKeyAndSeed(prefix, effectiveSeed, slotKey, reservedSeed);
+
+        const std::string resolvedName = !request.displayName.empty()
+            ? request.displayName
+            : (!childProfileOpt->displayName.empty() ? childProfileOpt->displayName : "Grown Mortal");
+
+        auto adultSpecOpt = Engine::BuildGrownUpAdultSpecFromExternalChild(
+            slotKey,
+            resolvedName,
+            *childProfileOpt,
+            parentAOpt ? &(*parentAOpt) : nullptr,
+            parentBOpt ? &(*parentBOpt) : nullptr,
+            adultTargetRace,
+            forcedParent,
+            reservedSeed,
+            settings,
+            targetAdultAge);
+        if (!adultSpecOpt) {
+            MORWHA_LOG_ERROR(
+                "GrowUpMortal(External): Adult spec synthesis failed for child {:08X}",
+                request.childForm->GetFormID());
+            return empty;
+        }
+
+        adultSpecOpt->donorARef = std::move(outDonorARef);
+        adultSpecOpt->donorBRef = std::move(outDonorBRef);
+        adultSpecOpt->donorASlotKey = std::move(outDonorASlotKey);
+        adultSpecOpt->donorBSlotKey = std::move(outDonorBSlotKey);
+        adultSpecOpt->forcePersist = request.forcePersist;
+        ApplyMortalOverridesToSpec(*adultSpecOpt, request.archetype, request.ai, request.stats);
+
+        auto outcome = PersistHydrateAndSpawn(
+            *adultSpecOpt, adultTargetRace, anchor, resolvedDonorAId, resolvedDonorBId);
+        if (!outcome.actor) {
+            return empty;
+        }
+
+        if (request.replaceChild && childActor) {
+            outcome.actor->SetAngle(childActor->GetAngle());
+            if (RE::Console::GetSelectedRef().get() == childActor) {
+                if (auto* ui = RE::UI::GetSingleton()) {
+                    if (auto consoleMenu = ui->GetMenu<RE::Console>()) {
+                        consoleMenu->SetSelectedRef(outcome.actor);
+                    }
+                }
+            }
+            childActor->Disable();
+            // Never call SetDelete(true) on static plugin-placed refs (e.g. vanilla Lucia/Sofie).
+            if ((childActor->GetFormID() & 0xFF000000u) == 0xFF000000u) {
+                childActor->SetDelete(true);
+            }
+        }
+
+        MORWHA_LOG_INFO(
+            "GrowUpMortal(External): Grew '{}' child={:08X} -> adult={:08X} base={:08X} race={:08X} age={} replace={} donors=({:08X},{:08X})",
+            outcome.slotKey,
+            request.childForm->GetFormID(),
+            outcome.actor->GetFormID(),
+            outcome.baseNpc ? outcome.baseNpc->GetFormID() : 0u,
+            adultTargetRace->GetFormID(),
+            static_cast<unsigned>(outcome.resolvedAgeBracket),
+            request.replaceChild,
+            resolvedDonorAId.raw(),
+            resolvedDonorBId.raw());
+        return outcome;
+    }
+
+    RE::Actor* SynthesisCoordinator::GrowUpMortalJson(
+        RE::Actor* childActor,
+        RE::Actor* anchor,
+        std::string_view optionsJson) {
+        State::JsonGrowUpRequest parsed{};
+        std::string err;
+        if (!State::ParseJsonGrowUpRequest(optionsJson, parsed, &err)) {
+            MORWHA_LOG_ERROR("GrowUpMortalJson: Invalid JSON options: {}", err);
+            return nullptr;
+        }
+        MortalGrowUpRequest req{};
+        if (!BuildMortalGrowUpRequestFromJson(childActor, anchor, parsed, req, &err)) {
+            MORWHA_LOG_ERROR("GrowUpMortalJson: Failed resolving forms: {}", err);
+            return nullptr;
+        }
+        return GrowUpMortal(req).actor;
     }
 
     std::optional<Engine::ResolvedEngineHeritage> SynthesisCoordinator::QueryMortalHeritage(

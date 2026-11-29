@@ -243,6 +243,13 @@ namespace MORWHA::State {
                 }
                 out.seed = Foundation::Seed64{ seedRaw };
             }
+            if (const auto it = obj->find("earMorphSeed"); it != obj->end() && !it->second.IsNull()) {
+                std::uint64_t earSeedRaw = 0;
+                if (!Detail::ParseUIntFromJson(it->second, earSeedRaw, "earMorphSeed", outError)) {
+                    return false;
+                }
+                out.earMorphSeed = Foundation::Seed64{ earSeedRaw };
+            }
             if (const auto it = obj->find("committed"); it != obj->end()) {
                 const auto* b = it->second.AsBool();
                 if (!b) {
@@ -780,6 +787,9 @@ namespace MORWHA::State {
             out.append(std::format(",\n      \"donorMode\": {}", static_cast<unsigned>(spec.donorMode)));
             out.append(std::format(",\n      \"topology\": {}", static_cast<unsigned>(spec.topology)));
             out.append(std::format(",\n      \"seed\": \"0x{:016X}\"", spec.seed.raw()));
+            if (spec.earMorphSeed.has_value()) {
+                out.append(std::format(",\n      \"earMorphSeed\": \"0x{:016X}\"", spec.earMorphSeed->raw()));
+            }
             out.append(std::format(",\n      \"committed\": {}", spec.committed ? "true" : "false"));
             out.append(std::format(",\n      \"ageBracket\": {}", static_cast<unsigned>(spec.ageBracket)));
             if (!spec.forcePersist) {

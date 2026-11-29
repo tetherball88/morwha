@@ -1,15 +1,19 @@
 #include "morwha/engine/DonorPhenotypeExtractor.h"
 
+#include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/FaceAnchorCatalog.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
+#include "morwha/engine/LiveActorMeshExtractor.h"
 #include "morwha/engine/Mortal3dSyncService.h"
 #include "morwha/engine/TesNpcHydrator.h"
+#include "morwha/engine/VfsAssetReader.h"
 #include "morwha/state/FaceAnchorPreset.h"
 #include "morwha/state/RegistryTypes.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <string_view>
 
 namespace MORWHA::Engine {
@@ -510,6 +514,249 @@ namespace MORWHA::Engine {
             return out;
         }
 
+        [[nodiscard]] bool HasExplicitSkinToneTintLayer(
+            const RE::TESNPC* rootFaceNpc,
+            const RE::TESRace::FaceRelatedData* faceRelated) noexcept {
+            if (!rootFaceNpc || !rootFaceNpc->tintLayers || !faceRelated || !faceRelated->tintMasks) {
+                return false;
+            }
+            for (const auto* layer : *rootFaceNpc->tintLayers) {
+                if (!layer || layer->interpolationValue == 0u) {
+                    continue;
+                }
+                for (const auto* asset : *faceRelated->tintMasks) {
+                    if (asset &&
+                        asset->texture.index == layer->tintIndex &&
+                        asset->texture.skinTone.underlying() ==
+                            static_cast<std::uint8_t>(State::TintSemanticType::SkinTone)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] Foundation::Seed64 ComputeDeterministicChildIdentitySeed(
+            RE::Actor* optionalActor,
+            const RE::TESNPC* baseNpc,
+            const RE::TESNPC* rootFaceNpc,
+            std::string_view displayName,
+            Foundation::RgbColor skin,
+            Foundation::RgbColor hair) noexcept {
+            std::uint64_t h = 14695981039346656037ull;
+            auto mixByte = [&](std::uint8_t b) noexcept {
+                h ^= static_cast<std::uint64_t>(b);
+                h *= 1099511628211ull;
+            };
+            auto mixU32 = [&](std::uint32_t v) noexcept {
+                for (int i = 0; i < 4; ++i) {
+                    mixByte(static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFu));
+                }
+            };
+
+            const RE::TESNPC* stableNpc = rootFaceNpc ? rootFaceNpc : baseNpc;
+            const bool isStaticPluginNpc =
+                stableNpc != nullptr && ((stableNpc->GetFormID() & 0xFF000000u) != 0xFF000000u);
+            if (isStaticPluginNpc) {
+                if (const auto* defFile = stableNpc->GetFile(0);
+                    defFile && defFile->GetFilename().data()) {
+                    const std::string_view fn = defFile->GetFilename();
+                    for (const unsigned char ch : fn) {
+                        mixByte(static_cast<std::uint8_t>(std::tolower(ch)));
+                    }
+                }
+                mixU32(stableNpc->GetLocalFormID());
+            } else {
+                mixU32(optionalActor ? optionalActor->GetFormID()
+                                     : (stableNpc ? stableNpc->GetFormID() : 0u));
+                for (const unsigned char ch : displayName) {
+                    mixByte(static_cast<std::uint8_t>(std::tolower(ch)));
+                }
+                mixByte(skin.r);
+                mixByte(skin.g);
+                mixByte(skin.b);
+                mixByte(hair.r);
+                mixByte(hair.g);
+                mixByte(hair.b);
+            }
+
+            h ^= 0x47524F5755505344ull;
+            h = (h ^ (h >> 30u)) * 0xBF58476D1CE4E5B9ull;
+            h = (h ^ (h >> 27u)) * 0x94D049BB133111EBull;
+            h ^= (h >> 31u);
+            if (h == 0ull) {
+                h = 0x517CC1B727220A95ull;
+            }
+            return Foundation::Seed64{ h };
+        }
+
+        [[nodiscard]] std::optional<ExtractedJuvenileProfile> ExtractJuvenileInternal(
+            RE::Actor* optionalActor,
+            RE::TESNPC* baseNpc) {
+            if (!baseNpc) {
+                return std::nullopt;
+            }
+
+            RE::TESRace* race = optionalActor ? optionalActor->GetRace() : baseNpc->GetRace();
+            if (!race) {
+                race = baseNpc->GetRace();
+            }
+            if (!race || !IsEffectiveChildRace(race)) {
+                MORWHA_LOG_WARN(
+                    "ExtractJuvenileProfile: Actor/TESNPC {:08X} race {:08X} ('{}') is not a child race",
+                    optionalActor ? optionalActor->GetFormID() : baseNpc->GetFormID(),
+                    race ? race->GetFormID() : 0u,
+                    (race && race->GetFormEditorID()) ? race->GetFormEditorID() : "");
+                return std::nullopt;
+            }
+
+            RE::TESNPC* rootFaceNpc = baseNpc->GetRootFaceNPC();
+            if (!rootFaceNpc) {
+                rootFaceNpc = baseNpc;
+            }
+
+            const Foundation::Sex sex =
+                (rootFaceNpc->GetSex() == RE::SEX::kFemale)
+                    ? Foundation::Sex::Female
+                    : Foundation::Sex::Male;
+            const auto* faceRelated = ResolveRaceFaceRelatedData(race, sex);
+
+            ExtractedJuvenileProfile out{};
+            out.childRace = race;
+            out.baseNpc = baseNpc;
+            out.rootFaceNpc = rootFaceNpc;
+            out.sex = sex;
+            out.canonicalStem = ChildRaceCatalog::GetSingleton().ClassifyRaceAncestryStem(race);
+
+            const char* rawName =
+                (optionalActor && optionalActor->GetName() && optionalActor->GetName()[0] != '\0')
+                    ? optionalActor->GetName()
+                    : ((baseNpc->GetName() && baseNpc->GetName()[0] != '\0') ? baseNpc->GetName() : "");
+            if (rawName && rawName[0] != '\0') {
+                out.displayName = rawName;
+            }
+
+            out.eyePart = rootFaceNpc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kEyes);
+            if (!out.eyePart) {
+                out.eyePart = rootFaceNpc->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kEyes);
+            }
+            if (!out.eyePart && baseNpc != rootFaceNpc) {
+                out.eyePart = baseNpc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kEyes);
+            }
+
+            // Inspect live 3D or static FaceGeom .nif for ground-truth eye diffuse and hair shader color.
+            std::optional<Foundation::RgbColor> nifHairShaderColor;
+            std::string eyeTexPath;
+            std::array<float, 2> eyeUvCenter{ -1.0f, -1.0f };
+            bool eyeEmissive = false;
+
+            auto absorbScene = [&](const Core::ExtractedHeadScene& scene) {
+                if (!nifHairShaderColor.has_value() && scene.hairShaderColor.has_value()) {
+                    nifHairShaderColor = scene.hairShaderColor;
+                }
+                if (eyeTexPath.empty() && !scene.eyeDiffuseTexturePath.empty()) {
+                    eyeTexPath = scene.eyeDiffuseTexturePath;
+                }
+                for (const std::size_t idx : scene.eyeMeshIndices) {
+                    if (idx >= scene.allMeshes.size()) {
+                        continue;
+                    }
+                    const auto& em = scene.allMeshes[idx];
+                    if (em.hasActiveEmissiveGlow) {
+                        eyeEmissive = true;
+                    }
+                    if (eyeUvCenter[0] < 0.0f && !em.vertices.empty() && !em.uvs.empty()) {
+                        eyeUvCenter = Core::LocateEyeTextureCenter(em.vertices, em.uvs, em.triangles);
+                    }
+                }
+            };
+
+            if (optionalActor && optionalActor->Is3DLoaded()) {
+                if (const auto live = ExtractLiveActorFaceScene(optionalActor); live.valid) {
+                    absorbScene(live.scene);
+                }
+            }
+            if ((eyeTexPath.empty() || !nifHairShaderColor.has_value()) &&
+                (rootFaceNpc->GetFormID() & 0xFF000000u) != 0xFF000000u) {
+                const std::string faceGeomPath = BuildNpcFaceGeomVfsPath(rootFaceNpc);
+                std::vector<std::uint8_t> nifBytes;
+                if (!faceGeomPath.empty() && ReadVfsFileBytes(faceGeomPath, nifBytes)) {
+                    Core::ExtractedHeadScene parsed{};
+                    if (Core::ParseHeadSceneNif(nifBytes, parsed)) {
+                        absorbScene(parsed);
+                    }
+                }
+            }
+
+            auto& projCache = TriProjectorCache::GetSingleton();
+            if (!eyeTexPath.empty()) {
+                out.irisSignature = projCache.GetOrDecodeIrisTexture(eyeTexPath, eyeUvCenter);
+            }
+            if (!Core::IsEyeSampleValid(out.irisSignature) && out.eyePart != nullptr) {
+                out.irisSignature = projCache.GetOrDecodeEyeHeadPartIris(out.eyePart);
+            }
+            if (eyeEmissive) {
+                Core::SetEyeSampleEmissive(out.irisSignature, true);
+            }
+
+            const bool hasExplicitSkinTint = HasExplicitSkinToneTintLayer(rootFaceNpc, faceRelated);
+            out.skinColor = ExtractSkinColor(optionalActor, baseNpc, rootFaceNpc, faceRelated, false);
+            out.skinColorReliable = !Core::IsDegenerateChildSkinTint(out.skinColor, hasExplicitSkinTint);
+
+            bool usedLive3dHair = false;
+            out.hairColor = ExtractHairColor(
+                optionalActor, baseNpc, rootFaceNpc, faceRelated, nifHairShaderColor, usedLive3dHair);
+            out.hairColorReliable =
+                usedLive3dHair ||
+                nifHairShaderColor.has_value() ||
+                (rootFaceNpc->headRelatedData && rootFaceNpc->headRelatedData->hairColor != nullptr) ||
+                (baseNpc->headRelatedData && baseNpc->headRelatedData->hairColor != nullptr);
+
+            const float rawWeight = rootFaceNpc->weight;
+            out.weight = std::isfinite(rawWeight) ? std::clamp(rawWeight, 0.0f, 100.0f) : 42.0f;
+
+            const float rawHeight = rootFaceNpc->height;
+            const float npcHeight =
+                (std::isfinite(rawHeight) && rawHeight > 0.2f) ? std::clamp(rawHeight, 0.80f, 1.25f) : 1.0f;
+            float refScaleMult = 1.0f;
+            if (optionalActor) {
+                const std::uint16_t rawRefScale = optionalActor->GetReferenceRuntimeData().refScale;
+                if (rawRefScale > 0u) {
+                    const float s = static_cast<float>(rawRefScale) / 100.0f;
+                    if (std::isfinite(s) && s > 0.2f) {
+                        refScaleMult = std::clamp(s, 0.80f, 1.25f);
+                    }
+                }
+            }
+            out.relativeHeight = std::clamp(npcHeight * refScaleMult, 0.80f, 1.25f);
+            out.deterministicIdentitySeed = ComputeDeterministicChildIdentitySeed(
+                optionalActor, baseNpc, rootFaceNpc, out.displayName, out.skinColor, out.hairColor);
+
+            const auto eyePreview = Core::GetEyeSamplePreviewRgb(out.irisSignature);
+            MORWHA_LOG_INFO(
+                "ExtractJuvenileProfile: child={:08X} ('{}') stem='{}' sex={} skin=({},{},{},ok={}) hair=({},{},{},ok={}) eyeOk={} eyeRgb=({},{},{}) w={:.0f} h={:.3f}",
+                optionalActor ? optionalActor->GetFormID() : baseNpc->GetFormID(),
+                out.displayName,
+                out.canonicalStem,
+                static_cast<unsigned>(out.sex),
+                out.skinColor.r,
+                out.skinColor.g,
+                out.skinColor.b,
+                out.skinColorReliable,
+                out.hairColor.r,
+                out.hairColor.g,
+                out.hairColor.b,
+                out.hairColorReliable,
+                Core::IsEyeSampleValid(out.irisSignature),
+                eyePreview.r,
+                eyePreview.g,
+                eyePreview.b,
+                out.weight,
+                out.relativeHeight);
+
+            return out;
+        }
+
     }  // namespace
 
     std::optional<ExtractedEngineDonor> ExtractDonorPhenotype(RE::Actor* actor) {
@@ -524,6 +771,20 @@ namespace MORWHA::Engine {
             return std::nullopt;
         }
         return ExtractDonorInternal(nullptr, npc);
+    }
+
+    std::optional<ExtractedJuvenileProfile> ExtractJuvenileProfile(RE::Actor* childActor) {
+        if (!childActor) {
+            return std::nullopt;
+        }
+        return ExtractJuvenileInternal(childActor, childActor->GetActorBase());
+    }
+
+    std::optional<ExtractedJuvenileProfile> ExtractJuvenileProfileFromBase(RE::TESNPC* childNpc) {
+        if (!childNpc) {
+            return std::nullopt;
+        }
+        return ExtractJuvenileInternal(nullptr, childNpc);
     }
 
 }  // namespace MORWHA::Engine

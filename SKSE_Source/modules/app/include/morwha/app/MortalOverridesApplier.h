@@ -35,4 +35,12 @@ namespace MORWHA::App {
         MortalUpdateRequest& outRequest,
         std::string* outError = nullptr);
 
+    /// Resolves engine TESForm selectors from a parsed JsonGrowUpRequest into a MortalGrowUpRequest.
+    [[nodiscard]] bool BuildMortalGrowUpRequestFromJson(
+        RE::Actor* explicitChild,
+        RE::Actor* explicitAnchor,
+        const State::JsonGrowUpRequest& parsed,
+        MortalGrowUpRequest& outRequest,
+        std::string* outError = nullptr);
+
 }  // namespace MORWHA::App

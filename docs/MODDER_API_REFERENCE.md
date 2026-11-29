@@ -48,6 +48,7 @@ struct MorwhaApi {
     decltype(&MORWHA_SpawnMortal)       SpawnMortal{ nullptr };
     decltype(&MORWHA_UpdateMortal)      UpdateMortal{ nullptr };
     decltype(&MORWHA_RerollMortal)      RerollMortal{ nullptr };
+    decltype(&MORWHA_GrowUpMortal)      GrowUpMortal{ nullptr };
     decltype(&MORWHA_GetMortalHeritage) GetMortalHeritage{ nullptr };
 
     [[nodiscard]] bool Connect() noexcept {
@@ -63,6 +64,7 @@ struct MorwhaApi {
         SpawnMortal       = reinterpret_cast<decltype(SpawnMortal)>(::GetProcAddress(mod, "MORWHA_SpawnMortal"));
         UpdateMortal      = reinterpret_cast<decltype(UpdateMortal)>(::GetProcAddress(mod, "MORWHA_UpdateMortal"));
         RerollMortal      = reinterpret_cast<decltype(RerollMortal)>(::GetProcAddress(mod, "MORWHA_RerollMortal"));
+        GrowUpMortal      = reinterpret_cast<decltype(GrowUpMortal)>(::GetProcAddress(mod, "MORWHA_GrowUpMortal"));
         GetMortalHeritage = reinterpret_cast<decltype(GetMortalHeritage)>(::GetProcAddress(mod, "MORWHA_GetMortalHeritage"));
         return GetApiVersion && IsReady && GetApiVersion() == kMORWHA_ApiVersion && SpawnMortal != nullptr;
     }
@@ -88,6 +90,7 @@ struct MorwhaApi {
 | `MORWHA_SpawnMortal` | `bool MORWHA_SpawnMortal(const MORWHA_SpawnParams* params, MORWHA_SpawnResult* outResult)` | Synthesizes, persists, hydrates, and spawns a unique `DPF.esp` `TESNPC` actor at `anchorRefFormId`. `outResult` may be `nullptr`. |
 | `MORWHA_UpdateMortal` | `bool MORWHA_UpdateMortal(const MORWHA_UpdateParams* params)` | Modifies name, `ageBracket`, archetype forms, AI flags, stats, perks, spells, or factions on an existing MORWHA actor in-place and saves to `DynamicNPCRegistry.json`. |
 | `MORWHA_RerollMortal` | `bool MORWHA_RerollMortal(const MORWHA_RerollParams* params)` | Re-rolls facial/body appearance (and age-pool voice) from stored donor provenance while preserving existing class, outfits, AI, stats, perks, spells, and factions unless overridden. |
+| `MORWHA_GrowUpMortal` | `bool MORWHA_GrowUpMortal(const MORWHA_GrowUpParams* params, MORWHA_SpawnResult* outResult)` | Extrapolates a young child (`Actor` or static `TESNPC`, MORWHA-tracked or external Vanilla/RS Children/TKAA/FMR/BF) plus `0`, `1`, or `2` optional parents into an adult mortal (`YoungAdult`..`Elder`), pinning childhood skin/hair/iris/ancestry continuity. Set `replaceChild = 1` to upgrade a MORWHA child slot in-place (or disable an external child ref). |
 | `MORWHA_GetMortalHeritage` | `bool MORWHA_GetMortalHeritage(uint32_t targetFormId, MORWHA_HeritageInfo* outInfo)` | Queries mixed-race heritage, macro-group cross, directional `<Base><Secondary>` race pair, and Tamrielic lore naming for a MORWHA-spawned `Actor` **or** `DPF.esp` base `TESNPC` FormID. |
 
 ### 2.4. Struct Field Reference
@@ -206,6 +209,8 @@ bool Function RerollMortal(Actor akTarget, Race akRaceOverride = None, bool abRe
 
 Actor Function SpawnMortalJson(Actor akAnchor, string asOptionsJson) Global Native
 bool Function UpdateMortalJson(Actor akTarget, string asPatchJson) Global Native
+Actor Function GrowUpMortal(Actor akChild, Actor akAnchor = None, Actor akParentA = None, Actor akParentB = None, string asAgeBracket = "YoungAdult", bool abReplaceChild = false) Global Native
+Actor Function GrowUpMortalJson(Actor akChild, Actor akAnchor, string asOptionsJson) Global Native
 string Function GetMortalHeritageJson(Actor akTarget) Global Native
 ```
 
@@ -276,6 +281,7 @@ Every form field (`race`, `donorA`/`parentA`, `donorB`/`parentB`, `voiceType`, `
 - **Named Skill Keys** (`stats.skills` accepts either an 18-element array `[oneHanded..enchanting]` or a sparse object with case-insensitive keys):
   `oneHanded`, `twoHanded`, `archery` (or `marksman`), `block`, `smithing`, `heavyArmor`, `lightArmor`, `pickpocket`, `lockpicking`, `sneak`, `alchemy`, `speech` (or `speechcraft`), `alteration`, `conjuration`, `destruction`, `illusion`, `restoration`, `enchanting`.
 - **`UpdateMortalJson` Extras**: Supports `"refreshOutfit": true` to immediately equip a newly assigned `defaultOutfit` onto the live actor, and `"ageBracket": "Mature"|"MiddleAged"|"Elder"` to age an existing mortal's complexion, voice, and tint layers in-place.
+- **`GrowUpMortalJson` Schema**: Accepts `"child"` (optional when `akChild` is passed), `"parentA"`/`"donorA"`, `"parentB"`/`"donorB"`, `"race"`, `"ageBracket"` (`"YoungAdult"` default; `"Mature"`, `"MiddleAged"`, `"Elder"`; `"Child"` rejected), `"replaceChild"` (boolean, default `false`), `"forcePersist"`, `"seed"`, `"name"`/`"displayName"`, `"slotKeyPrefix"`, plus the same `"archetype"`, `"ai"`, `"stats"`, `"perks"`, `"spells"`, and `"factions"` override blocks as `SpawnMortalJson`.
 
 ### 3.4. Papyrus Usage Example
 

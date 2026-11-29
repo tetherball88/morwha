@@ -378,4 +378,75 @@ namespace MORWHA::App {
             outError);
     }
 
+    bool BuildMortalGrowUpRequestFromJson(
+        RE::Actor* explicitChild,
+        RE::Actor* explicitAnchor,
+        const State::JsonGrowUpRequest& parsed,
+        MortalGrowUpRequest& outRequest,
+        std::string* outError) {
+        outRequest = MortalGrowUpRequest{};
+        outRequest.anchor = explicitAnchor;
+        outRequest.ageBracket = parsed.ageBracket;
+        outRequest.replaceChild = parsed.replaceChild;
+        outRequest.forcePersist = parsed.forcePersist;
+        outRequest.seed = parsed.seed;
+        outRequest.displayName = parsed.displayName;
+        outRequest.slotKeyPrefix = parsed.slotKeyPrefix;
+
+        auto resolveActorOrNpc = [&](const State::JsonFormSelector& sel, RE::TESForm*& outForm, std::string_view label) -> bool {
+            if (!sel.specified || sel.clear) {
+                outForm = nullptr;
+                return true;
+            }
+            RE::TESForm* raw = ResolveSelectorRawForm(sel, label, outError);
+            if (!raw) {
+                return false;
+            }
+            if (!raw->As<RE::Actor>() && !raw->As<RE::TESNPC>()) {
+                if (outError) {
+                    *outError = std::format(
+                        "Form {:08X} for '{}' must be an Actor or base TESNPC",
+                        raw->GetFormID(),
+                        label);
+                }
+                return false;
+            }
+            outForm = raw;
+            return true;
+        };
+
+        if (explicitChild != nullptr) {
+            outRequest.childForm = explicitChild;
+        } else if (!resolveActorOrNpc(parsed.child, outRequest.childForm, "child")) {
+            return false;
+        }
+
+        if (!outRequest.childForm) {
+            if (outError) {
+                *outError = "GrowUpMortal requires a non-null child Actor or base TESNPC";
+            }
+            return false;
+        }
+
+        MortalFormPatch<RE::TESRace> racePatch{};
+        if (!ResolveTypedFormPatch(parsed.race, racePatch, "race", outError)) {
+            return false;
+        }
+        outRequest.raceOverride = racePatch.form;
+
+        if (!resolveActorOrNpc(parsed.parentA, outRequest.parentA, "parentA") ||
+            !resolveActorOrNpc(parsed.parentB, outRequest.parentB, "parentB")) {
+            return false;
+        }
+
+        return ConvertJsonPatches(
+            parsed.archetype,
+            parsed.ai,
+            parsed.stats,
+            outRequest.archetype,
+            outRequest.ai,
+            outRequest.stats,
+            outError);
+    }
+
 }  // namespace MORWHA::App

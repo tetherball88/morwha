@@ -107,6 +107,25 @@ namespace MORWHA::State {
         bool operator==(const JsonUpdateRequest&) const noexcept = default;
     };
 
+    struct JsonGrowUpRequest {
+        JsonFormSelector child{};
+        JsonFormSelector parentA{};
+        JsonFormSelector parentB{};
+        JsonFormSelector race{};
+        Foundation::AgeBracket ageBracket{ Foundation::AgeBracket::YoungAdult };
+        bool replaceChild{ false };
+        bool forcePersist{ true };
+        Foundation::Seed64 seed{};
+        std::string displayName{};
+        std::string slotKeyPrefix{};
+
+        JsonArchetypePatch archetype{};
+        JsonAiPatch ai{};
+        JsonStatsPatch stats{};
+
+        bool operator==(const JsonGrowUpRequest&) const noexcept = default;
+    };
+
     [[nodiscard]] bool ParseJsonSpawnRequest(
         std::string_view jsonText,
         JsonSpawnRequest& outRequest,
@@ -115,6 +134,11 @@ namespace MORWHA::State {
     [[nodiscard]] bool ParseJsonUpdateRequest(
         std::string_view jsonText,
         JsonUpdateRequest& outRequest,
+        std::string* outError = nullptr);
+
+    [[nodiscard]] bool ParseJsonGrowUpRequest(
+        std::string_view jsonText,
+        JsonGrowUpRequest& outRequest,
         std::string* outError = nullptr);
 
 }  // namespace MORWHA::State

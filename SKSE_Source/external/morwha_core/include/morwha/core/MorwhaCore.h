@@ -379,6 +379,35 @@ namespace MORWHA::Core {
         std::uint16_t foreheadAlpha{ 0 };
     };
 
+    enum class FemaleMakeupTier : std::uint8_t {
+        None = 0,
+        Bare = 1,
+        Soft = 2,
+        Defined = 3
+    };
+
+    struct FemaleMakeupConfig {
+        float masterIntensity{ 1.0f };
+        float lipScale{ 1.0f };
+        float eyelinerScale{ 1.0f };
+        float blushScale{ 1.0f };
+        float eyeshadowScale{ 1.0f };
+    };
+
+    struct FemaleMakeupLayerOutput {
+        Foundation::RgbColor color{};
+        std::uint16_t alpha{ 0 };
+        std::uint32_t styleRoll{ 0 };
+    };
+
+    struct FemaleMakeupPlan {
+        FemaleMakeupTier tier{ FemaleMakeupTier::None };
+        FemaleMakeupLayerOutput lip{};
+        FemaleMakeupLayerOutput eyeliner{};
+        FemaleMakeupLayerOutput blush{};
+        FemaleMakeupLayerOutput eyeshadow{};
+    };
+
     struct DonorMeshInput {
         bool valid{ false };
         Foundation::Sex donorSex{ Foundation::Sex::Female };
@@ -722,6 +751,13 @@ namespace MORWHA::Core {
         std::span<const DonorBeastLayerInput> secondaryDonorLayers,
         Foundation::Seed64 seed);
 
+    [[nodiscard]] FemaleMakeupPlan SynthesizeFemaleMakeup(
+        Foundation::RgbColor skinColor,
+        Foundation::RgbColor hairColor,
+        Foundation::AgeBracket effectiveAge,
+        const FemaleMakeupConfig& config,
+        Foundation::Seed64 seed) noexcept;
+
     [[nodiscard]] ChimeraLineageKind ClassifyChimeraLineage(
         RaceGroup groupA,
         RaceGroup groupB) noexcept;
@@ -893,5 +929,43 @@ namespace MORWHA::Core {
         BeastChimeraTier effectiveChimeraTier);
 
     [[nodiscard]] std::vector<std::string> GetStandardHeritageKeywordCatalog();
+
+    // --- Juvenile-to-Adult Maturation Extrapolation ---
+    [[nodiscard]] std::uint32_t CanonicalAdultSkyrimRaceLocalId(
+        std::string_view canonicalStem) noexcept;
+
+    [[nodiscard]] std::string ResolveAdultAncestryStem(
+        std::string_view childStem,
+        std::string_view parentAStem,
+        std::string_view parentBStem,
+        Foundation::Seed64 seed);
+
+    [[nodiscard]] float ExtrapolateAdultHeightFromJuvenile(
+        float childRelativeHeight,
+        std::optional<float> parentAdultHeight,
+        Foundation::Seed64 seed) noexcept;
+
+    [[nodiscard]] float ExtrapolateAdultWeightFromJuvenile(
+        float childWeight,
+        std::optional<float> parentAdultWeight,
+        Foundation::Seed64 seed) noexcept;
+
+    [[nodiscard]] bool IsDegenerateChildSkinTint(
+        Foundation::RgbColor rgb,
+        bool hasExplicitSkinTintLayer) noexcept;
+
+    [[nodiscard]] Foundation::RgbColor ResolveMaturedSkinColor(
+        Foundation::RgbColor childSkin,
+        bool childSkinReliable,
+        std::optional<Foundation::RgbColor> parentRecombinedSkin,
+        Foundation::RgbColor racialFallbackSkin,
+        Foundation::Seed64 seed) noexcept;
+
+    [[nodiscard]] Foundation::RgbColor ResolveMaturedHairColor(
+        Foundation::RgbColor childHair,
+        bool childHairReliable,
+        std::optional<Foundation::RgbColor> parentRecombinedHair,
+        Foundation::AgeBracket effectiveAge,
+        Foundation::Seed64 seed) noexcept;
 
 }  // namespace MORWHA::Core

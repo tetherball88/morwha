@@ -19,10 +19,10 @@ Project-wide engineering rules for the **M.O.R.W.H.A** SKSE64 runtime NPC synthe
 
 - **Pure Engine-Free Layers (`pch_core.h` — zero `<RE/...>`, `<SKSE/...>`, `Windows.h`, `nlohmann/*`, or `spdlog/*`)**:
   1. `morwha_foundation`: Strong IDs (`FormRawId`, `Seed64`), `DomainTypes.h`, callback-sink `Logging`.
-  2. `morwha_state`: `SessionEpoch`, `JsonDom`, `DynamicNpcRegistry`, `MortalRequestJson`, `RegistryGarbageCollector`, `ChimeraAccessoryManifest`, `MorwhaIniConfig`, `FaceAnchorPreset`, `DiagnosticZipWriter`, `'MRWH'` binary `CoSaveCodec`.
+  2. `morwha_state`: `SessionEpoch`, `JsonDom`, `DynamicNpcRegistry`, `RerollPartMask`, `MortalRequestJson`, `RegistryGarbageCollector`, `ChimeraAccessoryManifest`, `MorwhaIniConfig`, `FaceAnchorPreset`, `DiagnosticZipWriter`, `'MRWH'` binary `CoSaveCodec`.
   3. `morwha_core` (**Dual-Mode Opaque `MORWHA-Core` SDK**): Built from private `../../MORWHA-Core` when present locally (running `morwha_core_tests.exe` and syncing `MorwhaCore.h` + `morwha_core.lib`), or linked directly from `external/morwha_core/include/morwha/core/MorwhaCore.h` + `external/morwha_core/lib/Release/morwha_core.lib` when building standalone. Owns all pure synthesis, chimera, asset-decoding, and `.mrst` hybrid-skin rules behind `MORWHA::Core`. Zero internal `morwha/domain/*` headers or offline tools live in `MORWHA Dev`.
 - **Engine, Application & Bridge OBJECT Modules (`pch_engine.h`)**:
-  4. `morwha_engine`: `EngineLogging`, `DpfClient`, `SkeeOverlayClient`, `ChildRaceCatalog`, `HeadPartPoolIndexer`, `FaceAnchorCatalog`, `ChimeraAccessoryCatalog`, `ChimeraMeshTinter`, `HybridSkinService`, `HybridChildSkinSupport`, `MortalHeritageKeywordService`, `AgeProfileResolver`, `VfsAssetReader`, `LiveActorMeshExtractor`, `TriProjectorCache`, `DonorPhenotypeExtractor`, `BeastTintSynthesizer`, `GeneticSpecBuilder`, `ChimeraSpecBuilder`, `ChimeraEngineSupport`, `TesNpcHydrator`, `MortalSpawner`, `Mortal3dSyncService`, `DiagnosticBundleBuilder`, `SkseSerializationCallbacks`.
+  4. `morwha_engine`: `EngineLogging`, `DpfClient`, `SkeeOverlayClient`, `ChildRaceCatalog`, `HeadPartPoolIndexer`, `FaceAnchorCatalog`, `ChimeraAccessoryCatalog`, `ChimeraMeshTinter`, `HybridSkinService`, `HybridChildSkinSupport`, `MortalHeritageKeywordService`, `AgeProfileResolver`, `VfsAssetReader`, `LiveActorMeshExtractor`, `TriProjectorCache`, `DonorPhenotypeExtractor`, `BeastTintSynthesizer`, `GeneticSpecBuilder`, `ChimeraSpecBuilder`, `ChimeraEngineSupport`, `TesNpcHydrator`, `MortalSpawner`, `PartialRerollApplier`, `Mortal3dSyncService`, `DiagnosticBundleBuilder`, `SkseSerializationCallbacks`.
   5. `morwha_app`: `SynthesisCoordinator`, `MortalSpawnTypes`, `MortalOverridesApplier`, `SynthesisRegistryMaintenance`.
   6. `morwha_bridge_papyrus`: `PapyrusInterface` (`MORWHA.psc`), `ConsoleCommands` (`mspawn`), `ConsoleKidCommands` (`mkid`), & `ConsoleRacePairSpawner` (dynamic `(Race, Sex)` donor pools for `<RaceARaceB>` batch spawns).
   7. `morwha_bridge_c_api`: `MORWHA_PublicAPI.h` (`extern "C" __declspec(dllexport)` zero-link ABI v1).
@@ -31,7 +31,7 @@ Project-wide engineering rules for the **M.O.R.W.H.A** SKSE64 runtime NPC synthe
 
 ## 2. Engine & Persistence Invariants
 
-1. **`RE::TESNPC::FaceData::Parts` Indices**: `kNose = 0`, `kUnknown = 1` (`0x7F7FFFFF`), `kEyes = 2`, `kMouth = 3`.
+1. **`RE::TESNPC::FaceData::Parts` Indices**: `kNose = 0`, `kUnknown = 1` (`0x7F7FFFFF`), `kEyes = 2`, `kMouth = 3`. Discrete `parts[0/2/3]` (`NAMA`) values and `MPAV` bit indices are **1-based** with respect to `FRTRI003` morph names (`k >= 1` $\rightarrow$ `NoseType{k}`/`EyesType{k}`/`LipType{k}`; `0` = unmorphed rest shape on beast races).
 2. **`RE::TESNPC::Layer` (`tintLayers`)**: Opacity uses `std::uint16_t interpolationValue` (`0..100`), resolved per `(TESRace*, Sex)` from `TESRace::FaceRelatedData::TintAsset`.
 3. **Dual-Layer Persistence & Commit-on-Save Staging**:
    - `DPF.esp` must remain uncompacted and non-ESL.

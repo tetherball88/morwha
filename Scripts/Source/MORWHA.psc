@@ -8,4 +8,6 @@ Actor Function SpawnOffspringMortal(Actor akAnchor, Actor akParentA, Actor akPar
 bool Function RerollMortal(Actor akTarget, Race akRaceOverride = None, bool abRerollRaceFromDonors = false, int aiSexOverride = -1, string asNameOverride = "") Global Native
 Actor Function SpawnMortalJson(Actor akAnchor, string asOptionsJson) Global Native
 bool Function UpdateMortalJson(Actor akTarget, string asPatchJson) Global Native
+Actor Function GrowUpMortal(Actor akChild, Actor akAnchor = None, Actor akParentA = None, Actor akParentB = None, string asAgeBracket = "YoungAdult", bool abReplaceChild = false) Global Native
+Actor Function GrowUpMortalJson(Actor akChild, Actor akAnchor, string asOptionsJson) Global Native
 string Function GetMortalHeritageJson(Actor akTarget) Global Native

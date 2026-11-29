@@ -121,6 +121,7 @@ namespace MORWHA::State {
         Foundation::DonorMode donorMode{ Foundation::DonorMode::ZeroDonorProcedural };
         Foundation::TopologyPool topology{ Foundation::TopologyPool::Vanilla };
         Foundation::Seed64 seed{};
+        std::optional<Foundation::Seed64> earMorphSeed{};
         bool committed{ true };
         Foundation::AgeBracket ageBracket{ Foundation::AgeBracket::YoungAdult };
         bool forcePersist{ true };

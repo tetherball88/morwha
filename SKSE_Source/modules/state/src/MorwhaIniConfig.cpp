@@ -88,7 +88,11 @@ namespace MORWHA::State {
             return false;
         }
 
-        [[nodiscard]] bool TryParseUnitFloat(std::string_view token, float& outVal) noexcept {
+        [[nodiscard]] bool TryParseClampedFloat(
+            std::string_view token,
+            float minVal,
+            float maxVal,
+            float& outVal) noexcept {
             const std::string_view clean = UnquoteTrimmed(token);
             if (clean.empty()) {
                 return false;
@@ -100,8 +104,12 @@ namespace MORWHA::State {
                 !std::isfinite(parsed)) {
                 return false;
             }
-            outVal = std::clamp(parsed, 0.0f, 1.0f);
+            outVal = std::clamp(parsed, minVal, maxVal);
             return true;
+        }
+
+        [[nodiscard]] bool TryParseUnitFloat(std::string_view token, float& outVal) noexcept {
+            return TryParseClampedFloat(token, 0.0f, 1.0f, outVal);
         }
 
         [[nodiscard]] bool TryParseChimeraTier(
@@ -215,6 +223,15 @@ namespace MORWHA::State {
             "; Scar roll probability for 0-donor procedural / 1-donor relatives [0.0..1.0]\n"
             "fDefaultScarChance = 0.04\n"
             "\n"
+            "[Makeup]\n"
+            "; Master opacity multiplier for adult humanoid female makeup [0.0..2.0] (0.0 = disabled, 1.0 = default, 1.5 = bolder)\n"
+            "fFemaleMakeupIntensity = 1.0\n"
+            "; Per-layer opacity multipliers [0.0..2.0] (multiplied with fFemaleMakeupIntensity; 0.0 disables that layer)\n"
+            "fLipOpacityScale = 1.0\n"
+            "fEyelinerOpacityScale = 1.0\n"
+            "fBlushOpacityScale = 1.0\n"
+            "fEyeshadowOpacityScale = 1.0\n"
+            "\n"
             "[Chimeras]\n"
             "; Humanoid/Mer x Beast & Beast-Cross chimera mode: off | tier1 | tier2\n"
             "; tier2 automatically cascades tier2 -> tier1 per lineage if hybrid skins/accessories are disabled.\n"
@@ -275,6 +292,7 @@ namespace MORWHA::State {
         enum class IniSection : std::uint8_t {
             None = 0,
             General,
+            Makeup,
             Chimeras,
             ChimeraTier2Khajiit,
             ChimeraTier2Argonian,
@@ -317,6 +335,8 @@ namespace MORWHA::State {
                     }
                     if (EqualsIgnoreCase(secName, "General")) {
                         currentSection = IniSection::General;
+                    } else if (EqualsIgnoreCase(secName, "Makeup")) {
+                        currentSection = IniSection::Makeup;
                     } else if (EqualsIgnoreCase(secName, "Chimeras")) {
                         currentSection = IniSection::Chimeras;
                     } else if (EqualsIgnoreCase(secName, "ChimeraTier2.Khajiit")) {
@@ -358,6 +378,19 @@ namespace MORWHA::State {
                     handled = TryParseUnitFloat(val, outSettings.offspringScarChance);
                 } else if (EqualsIgnoreCase(key, "fDefaultScarChance")) {
                     handled = TryParseUnitFloat(val, outSettings.defaultScarChance);
+                }
+                break;
+            case IniSection::Makeup:
+                if (EqualsIgnoreCase(key, "fFemaleMakeupIntensity")) {
+                    handled = TryParseClampedFloat(val, 0.0f, 2.0f, outSettings.makeup.intensity);
+                } else if (EqualsIgnoreCase(key, "fLipOpacityScale")) {
+                    handled = TryParseClampedFloat(val, 0.0f, 2.0f, outSettings.makeup.lipOpacityScale);
+                } else if (EqualsIgnoreCase(key, "fEyelinerOpacityScale")) {
+                    handled = TryParseClampedFloat(val, 0.0f, 2.0f, outSettings.makeup.eyelinerOpacityScale);
+                } else if (EqualsIgnoreCase(key, "fBlushOpacityScale")) {
+                    handled = TryParseClampedFloat(val, 0.0f, 2.0f, outSettings.makeup.blushOpacityScale);
+                } else if (EqualsIgnoreCase(key, "fEyeshadowOpacityScale")) {
+                    handled = TryParseClampedFloat(val, 0.0f, 2.0f, outSettings.makeup.eyeshadowOpacityScale);
                 }
                 break;
             case IniSection::Chimeras:

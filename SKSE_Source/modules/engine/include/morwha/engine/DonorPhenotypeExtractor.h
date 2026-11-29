@@ -4,6 +4,7 @@
 #include "morwha/engine/TriProjectorCache.h"
 
 #include <optional>
+#include <string>
 
 namespace RE {
     class Actor;
@@ -31,5 +32,30 @@ namespace MORWHA::Engine {
 
     /// Extracts static donor traits from a TESNPC base record without a live Actor instance.
     [[nodiscard]] std::optional<ExtractedEngineDonor> ExtractDonorPhenotypeFromBase(RE::TESNPC* npc);
+
+    struct ExtractedJuvenileProfile {
+        RE::TESRace* childRace{ nullptr };
+        RE::TESNPC* baseNpc{ nullptr };
+        RE::TESNPC* rootFaceNpc{ nullptr };
+        std::string canonicalStem{};
+        std::string displayName{};
+        Foundation::Sex sex{ Foundation::Sex::Female };
+        Foundation::Seed64 deterministicIdentitySeed{};
+        Foundation::RgbColor skinColor{ 180, 150, 135 };
+        bool skinColorReliable{ false };
+        Foundation::RgbColor hairColor{ 64, 44, 32 };
+        bool hairColorReliable{ false };
+        RE::BGSHeadPart* eyePart{ nullptr };
+        Core::EyeSample irisSignature{};
+        float weight{ 50.0f };
+        float relativeHeight{ 1.0f };
+    };
+
+    /// Extracts observable visual traits (race stem, sex, calibrated skin/hair colors, decoded iris,
+    /// weight, height, and stable deterministic seed) from a live young child Actor for adult maturation.
+    [[nodiscard]] std::optional<ExtractedJuvenileProfile> ExtractJuvenileProfile(RE::Actor* childActor);
+
+    /// Extracts observable visual traits from a static young child TESNPC base record for adult maturation.
+    [[nodiscard]] std::optional<ExtractedJuvenileProfile> ExtractJuvenileProfileFromBase(RE::TESNPC* childNpc);
 
 }  // namespace MORWHA::Engine

@@ -64,6 +64,7 @@ add_library(morwha_state STATIC
     modules/state/src/JsonDom.cpp
     modules/state/src/FaceAnchorPreset.cpp
     modules/state/src/DiagnosticZipWriter.cpp
+    modules/state/src/RerollPartMask.cpp
 )
 target_compile_features(morwha_state PUBLIC cxx_std_23)
 target_include_directories(morwha_state
@@ -118,6 +119,7 @@ target_precompile_headers(morwha_pch_engine PRIVATE
 )
 
 add_library(morwha_engine OBJECT
+    modules/engine/src/AdultMaturationBuilder.cpp
     modules/engine/src/AgeProfileResolver.cpp
     modules/engine/src/BeastTintSynthesizer.cpp
     modules/engine/src/ChildRaceCatalog.cpp
@@ -139,6 +141,7 @@ add_library(morwha_engine OBJECT
     modules/engine/src/MortalHeritageKeywordService.cpp
     modules/engine/src/Mortal3dSyncService.cpp
     modules/engine/src/MortalSpawner.cpp
+    modules/engine/src/PartialRerollApplier.cpp
     modules/engine/src/SkeeOverlayClient.cpp
     modules/engine/src/SkseSerializationCallbacks.cpp
     modules/engine/src/TesNpcHydrator.cpp
@@ -176,6 +179,7 @@ target_precompile_headers(morwha_app REUSE_FROM morwha_pch_engine)
 
 add_library(morwha_bridge_papyrus OBJECT
     modules/bridge_papyrus/src/ConsoleCommands.cpp
+    modules/bridge_papyrus/src/ConsoleGrowCommand.cpp
     modules/bridge_papyrus/src/ConsoleKidCommands.cpp
     modules/bridge_papyrus/src/ConsoleRacePairSpawner.cpp
     modules/bridge_papyrus/src/PapyrusInterface.cpp
@@ -282,6 +286,7 @@ if(MORWHA_BUILD_TESTS)
         tests/test_state_parsers.cpp
         tests/test_archetype_and_request_json.cpp
         tests/test_diagnostic_zip_writer.cpp
+        tests/test_reroll_part_mask.cpp
     )
     target_compile_features(morwha_tests PRIVATE cxx_std_23)
     target_include_directories(morwha_tests PRIVATE

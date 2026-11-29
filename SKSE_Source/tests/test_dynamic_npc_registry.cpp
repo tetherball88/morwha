@@ -79,6 +79,7 @@ MORWHA_TEST(DynamicNpcRegistry, RoundtripFullSpec) {
     second.donorASlotKey = "parent_a_0001";
     second.donorBSlotKey = "parent_b_0002";
     second.secondaryRaceRef = PluginFormRef{ "Skyrim.esm", 0x013745u };
+    second.earMorphSeed = Seed64{ 0x1122334455667788ull };
     second.chimeraTier = 2u;
     second.hybridSkinId = "fur_tabby_charcoal";
     second.committed = false;
