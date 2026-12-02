@@ -2003,6 +2003,7 @@ namespace MORWHA::App {
                 ResolveSpecEarMorphDeltas(*adultSpecOpt));
 
             const RE::NiPoint3 savedAngle = childActor->GetAngle();
+            const bool spawnAtChildLocation = (anchor == childActor);
             const bool wasConsoleSelected = (RE::Console::GetSelectedRef().get() == childActor);
             const State::SpawnedMortalLink oldLink = *linkOpt;
             Serialization::UnregisterSpawnedLink(oldLink.actorRefId);
@@ -2011,7 +2012,7 @@ namespace MORWHA::App {
                 slot->npc,
                 *slot,
                 *adultSpecOpt,
-                childActor,
+                anchor,
                 adultSpecOpt->forcePersist,
                 resolvedDonorAId,
                 resolvedDonorBId);
@@ -2023,7 +2024,9 @@ namespace MORWHA::App {
                 return empty;
             }
 
-            replacement->SetAngle(savedAngle);
+            if (spawnAtChildLocation) {
+                replacement->SetAngle(savedAngle);
+            }
             Engine::SyncLiveActorFromSpec(replacement, slot->npc, *adultSpecOpt, /*refreshOutfit=*/false);
             if (wasConsoleSelected) {
                 if (auto* ui = RE::UI::GetSingleton()) {

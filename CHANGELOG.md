@@ -3,7 +3,7 @@
 ## v0.2.1-alpha
 
 ### Added
-- **Young Children Ecosystem & Dependencies Guide**: Added `docs/YOUNG_CHILDREN_GUIDE.md` (linked from `README.md` and `docs/CHIMERA_REQUIREMENTS.md`) documenting full setup, load order, and compatibility rules for Vanilla, RS Children Overhaul, and Simple/TK Children ecosystems plus optional Mer and Beast child packs.
+- **Player Setup & Young Children Guides**: Added `docs/PLAYER_SETUP_GUIDE.md` (plain-English setup guide for young children and beast chimeras) and `docs/YOUNG_CHILDREN_GUIDE.md` (linked from `README.md` and `docs/CHIMERA_REQUIREMENTS.md`) documenting full setup, load order, and compatibility rules for Vanilla, RS Children Overhaul, and Simple/TK Children ecosystems plus optional Mer and Beast child packs.
 
 ### Improved
 - **Geometry-Aware Young Children Facial Synthesis (TK / Simple & RS Children)**: Separated soft unisex child rigs (TK / Simple Children) from full-strength adult-derived child rigs (RS Children) purely via preset/slider RMS geometry — boosting sibling individuality and boy-vs-girl structure on soft child rigs while restoring soft, childlike facial proportions on RS Children. Added sparse rest-pose preset fallback for unlocked-`MPAV` child overhauls (preventing `RSChildren.esp` rest-pose tables from locking all Nord/Imperial/Breton children onto a single eye/mouth preset), attenuated adult eye-narrowing aperture deltas on juveniles, and added non-orbital ridge outlier protection against oversized orbital `.tri` morphs (`EyesForward`).
@@ -16,6 +16,7 @@
 - **Child Hybrid Chimera Skin Base Calibration**: Calibrated overly bright or heavily peach-biased child base diffuses into Skyrim's tintable soft-light range so pale Nord, golden Altmer, dark Redguard, and ashen Dunmer child hybrid skins render faithfully.
 - **Argonian Horn Close-Camera Culling**: Stopped mutating `local.scale` on skinned horn meshes (which broke `BSTriShape` translate/`modelBound` offset cancellation on `NK_HornSlider` `dragon_horns_*.nif`) and re-anchored/expanded horn culling spheres around `NPC Head [Head]` so Argonian hybrid horns stay visible at close camera range.
 - **Adult Lip Elevation & Female Brow Guardrails**: Tightened adult `LipUpDown` (`[-0.45, +0.45]`) and adult female `BrowDown` (`>= -0.28`) bounds to prevent lip distortion and harsh brow scowls.
+- **`GrowUpMortal` In-Place Spawn Anchor**: Fixed in-place maturation (`replaceChild = true`) of MORWHA-tracked young children to spawn the replacement adult at the caller-supplied anchor reference instead of forcing the child's coordinates, preserving the child's facing angle only when spawning at the child's own position.
 
 ---
 
