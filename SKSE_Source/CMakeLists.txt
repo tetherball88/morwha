@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MORWHA VERSION 0.2.0 LANGUAGES CXX)
+project(MORWHA VERSION 0.2.1 LANGUAGES CXX)
 
 set(MOD_FOLDER_NAME "MORWHA Dev")
 set(SKYRIM_MODS_FOLDER "E:\\Skyrim\\development\\mods")
@@ -122,6 +122,7 @@ add_library(morwha_engine OBJECT
     modules/engine/src/AdultMaturationBuilder.cpp
     modules/engine/src/AgeProfileResolver.cpp
     modules/engine/src/BeastTintSynthesizer.cpp
+    modules/engine/src/ChildHeadPartCompatSupport.cpp
     modules/engine/src/ChildRaceCatalog.cpp
     modules/engine/src/ChimeraAccessoryCatalog.cpp
     modules/engine/src/ChimeraEngineSupport.cpp

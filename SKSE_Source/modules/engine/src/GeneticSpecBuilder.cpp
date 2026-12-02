@@ -60,6 +60,84 @@ namespace MORWHA::Engine {
             return {};
         }
 
+        [[nodiscard]] Core::ChildFaceVariantKind ClassifyChildFaceHeadPart(
+            const RE::BGSHeadPart* hp) noexcept {
+            if (!hp) {
+                return Core::ChildFaceVariantKind::Excluded;
+            }
+            const char* hpEdid = hp->GetFormEditorID();
+            const char* texEdid = hp->textureSet ? hp->textureSet->GetFormEditorID() : nullptr;
+            const char* diffPath =
+                hp->textureSet
+                    ? hp->textureSet->textures[RE::BSTextureSet::Textures::kDiffuse].textureName.c_str()
+                    : nullptr;
+            const char* detPath =
+                hp->textureSet
+                    ? hp->textureSet->textures[RE::BSTextureSet::Textures::kDetailMap].textureName.c_str()
+                    : nullptr;
+            return Core::ClassifyChildFaceHeadPartVariant(
+                hpEdid ? hpEdid : "",
+                texEdid ? texEdid : "",
+                diffPath ? diffPath : "",
+                detPath ? detPath : "");
+        }
+
+        [[nodiscard]] RE::BGSHeadPart* SelectChildFaceHeadPartVariant(
+            const RaceSexHeadPartPool* pool,
+            const RE::TESRace::FaceRelatedData* faceRelated,
+            Foundation::Seed64 seed) {
+            if (!pool || !pool->primaryFace) {
+                return nullptr;
+            }
+            // Only vary kFace complexion variants when the race does not provide its own
+            // faceDetailsTextureSets (which AgeProfileResolver overrides on top of kFace).
+            const bool hasRaceFaceDetails =
+                faceRelated &&
+                (faceRelated->defaultFaceDetailsTextureSet != nullptr ||
+                 (faceRelated->faceDetailsTextureSets && !faceRelated->faceDetailsTextureSets->empty()));
+            if (hasRaceFaceDetails || pool->faces.size() <= 1u) {
+                return pool->primaryFace;
+            }
+
+            std::vector<RE::BGSHeadPart*> variants;
+            std::vector<Core::ChildFaceVariantKind> kinds;
+            variants.reserve(pool->faces.size());
+            kinds.reserve(pool->faces.size());
+
+            auto primaryKind = ClassifyChildFaceHeadPart(pool->primaryFace);
+            if (primaryKind == Core::ChildFaceVariantKind::Excluded) {
+                primaryKind = Core::ChildFaceVariantKind::Clean;
+            }
+            variants.push_back(pool->primaryFace);
+            kinds.push_back(primaryKind);
+
+            for (RE::BGSHeadPart* cand : pool->faces) {
+                if (!cand || cand == pool->primaryFace || !cand->textureSet ||
+                    cand->extraParts.size() != pool->primaryFace->extraParts.size() ||
+                    !HeadPartPoolIndexer::HaveIdenticalHeadPartGeometry(cand, pool->primaryFace)) {
+                    continue;
+                }
+                const auto kind = ClassifyChildFaceHeadPart(cand);
+                if (kind == Core::ChildFaceVariantKind::Excluded) {
+                    continue;
+                }
+                const bool dupTexture = std::ranges::any_of(variants, [&](const RE::BGSHeadPart* existing) {
+                    return existing->textureSet == cand->textureSet;
+                });
+                if (!dupTexture) {
+                    variants.push_back(cand);
+                    kinds.push_back(kind);
+                }
+            }
+            if (variants.size() <= 1u) {
+                return pool->primaryFace;
+            }
+
+            const std::size_t chosenIdx =
+                Core::SelectChildFaceHeadPartVariantIndex(kinds, 0u, seed);
+            return variants[(std::min)(chosenIdx, variants.size() - 1u)];
+        }
+
         [[nodiscard]] RE::BGSHeadPart* SelectInheritedOrPooledEye(
             const std::vector<RE::BGSHeadPart*>& pooledEyes,
             std::size_t nativePoolCount,
@@ -414,7 +492,9 @@ namespace MORWHA::Engine {
             };
 
             RE::BGSHeadPart* facePart = (pool && pool->primaryFace)
-                                            ? pool->primaryFace
+                                            ? (isChildSpec
+                                                   ? SelectChildFaceHeadPartVariant(pool, faceRelated, seed)
+                                                   : pool->primaryFace)
                                             : FindFallbackHeadPart(
                                                   RE::BGSHeadPart::HeadPartType::kFace,
                                                   chosenTopology,

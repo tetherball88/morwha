@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.2.1-alpha
+
+### Added
+- **Young Children Ecosystem & Dependencies Guide**: Added `docs/YOUNG_CHILDREN_GUIDE.md` (linked from `README.md` and `docs/CHIMERA_REQUIREMENTS.md`) documenting full setup, load order, and compatibility rules for Vanilla, RS Children Overhaul, and Simple/TK Children ecosystems plus optional Mer and Beast child packs.
+
+### Improved
+- **Geometry-Aware Young Children Facial Synthesis (TK / Simple & RS Children)**: Separated soft unisex child rigs (TK / Simple Children) from full-strength adult-derived child rigs (RS Children) purely via preset/slider RMS geometry — boosting sibling individuality and boy-vs-girl structure on soft child rigs while restoring soft, childlike facial proportions on RS Children. Added sparse rest-pose preset fallback for unlocked-`MPAV` child overhauls (preventing `RSChildren.esp` rest-pose tables from locking all Nord/Imperial/Breton children onto a single eye/mouth preset), attenuated adult eye-narrowing aperture deltas on juveniles, and added non-orbital ridge outlier protection against oversized orbital `.tri` morphs (`EyesForward`).
+- **Adult Female Makeup Calibration**: Softened default `Bare` / `Soft` / `Defined` / `Elder` opacity curves, added fair-skin contrast attenuation so makeup blends naturally on pale complexions, and tightened `mspawn reroll makeup` variation thresholds.
+- **Child HeadPart, Hair & Outfit Compatibility**: Added geometry-verified runtime `.tri` binding (`ChildHeadPartCompatSupport`) for unpatched custom child races (e.g. *Kidmer* alongside TK/Simple/RS Children), backfilled sparse Mer child hair pools from validated Man child hair meshes, inferred unflagged child hair sex from paths/names, added legacy `NiTriShape` parsing in `FaceGeomNifParser`, added clean-vs-freckled child `kFace` variant selection, preserved mod-owned custom-race face textures (e.g. *BeastHHBB* child subraces), and expanded custom child outfit discovery to prefer hatless mod outfits with complete `_0`/`_1` weight-slider pairs.
+
+### Fixed
+- **Diffuse-Compensated Hair Tinting**: Compensated runtime `kHairTint` multipliers against dark or tinted hair diffuse textures (e.g. TK Children and modded hairs) so children and adults inherit accurate parental hair colors instead of turning muddy brown or overly dark.
+- **Sculpted-Frown Child Head Neutralization**: Detected baked downward mouth-corner frowns on custom child head NIFs (e.g. *Kidmer* Dunmer), neutralized them via per-vertex `"FOD"` counter-deltas, and penalized stacked frowning `LipType` presets without restricting mouth variety on neutral-base child heads.
+- **Child Hybrid Chimera Skin Base Calibration**: Calibrated overly bright or heavily peach-biased child base diffuses into Skyrim's tintable soft-light range so pale Nord, golden Altmer, dark Redguard, and ashen Dunmer child hybrid skins render faithfully.
+- **Argonian Horn Close-Camera Culling**: Stopped mutating `local.scale` on skinned horn meshes (which broke `BSTriShape` translate/`modelBound` offset cancellation on `NK_HornSlider` `dragon_horns_*.nif`) and re-anchored/expanded horn culling spheres around `NPC Head [Head]` so Argonian hybrid horns stay visible at close camera range.
+- **Adult Lip Elevation & Female Brow Guardrails**: Tightened adult `LipUpDown` (`[-0.45, +0.45]`) and adult female `BrowDown` (`>= -0.28`) bounds to prevent lip distortion and harsh brow scowls.
+
+---
+
 ## v0.2.0-alpha
 
 ### Added

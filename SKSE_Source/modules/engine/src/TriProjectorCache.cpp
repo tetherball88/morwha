@@ -332,8 +332,12 @@ namespace MORWHA::Engine {
         const std::string matchedRaceKey =
             Core::MatchTriRaceMorphName(raceTri, chargenVerts, primaryEdid, fallbackEdid);
 
+        const std::string headModelPath =
+            BuildMeshVfsPath(facePart->model.c_str() ? facePart->model.c_str() : "");
+
         const std::string basisKey = std::format(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            ToAsciiLower(headModelPath),
             ToAsciiLower(chargenPath),
             ToAsciiLower(racePath),
             matchedRaceKey,
@@ -362,6 +366,24 @@ namespace MORWHA::Engine {
             eyeMeta = GetOrParseEyeNifMetadataLocked(eyeModelPath);
         }
 
+        std::vector<float> headNifVertices;
+        if (!headModelPath.empty()) {
+            std::vector<std::uint8_t> headNifBytes;
+            if (ReadVfsFileBytes(headModelPath, headNifBytes)) {
+                Core::ExtractedHeadScene headScene{};
+                const std::string_view facePartEdid =
+                    facePart->GetFormEditorID() ? facePart->GetFormEditorID() : "";
+                if (Core::ParseHeadSceneNif(headNifBytes, headScene, facePartEdid, chargenVerts)) {
+                    if (const auto* headMesh = headScene.HeadMesh();
+                        headMesh &&
+                        headMesh->vertexCount == chargenVerts &&
+                        headMesh->vertices.size() == static_cast<std::size_t>(chargenVerts) * 3u) {
+                        headNifVertices = headMesh->vertices;
+                    }
+                }
+            }
+        }
+
         auto builtRig = Core::CreateRaceRigFromTriAssets(
             chargenTri,
             raceTri,
@@ -376,8 +398,16 @@ namespace MORWHA::Engine {
             mouthRaceTri,
             mouthExprTri,
             primaryEdid,
-            fallbackEdid);
+            fallbackEdid,
+            headNifVertices);
         if (!builtRig) {
+            MORWHA_LOG_WARN(
+                "TriProjectorCache: CreateRaceRigFromTriAssets failed for race {:08X} ('{}', sex={}, chargen='{}', verts={})",
+                race->GetFormID(),
+                primaryEdid,
+                static_cast<unsigned>(sex),
+                chargenPath,
+                chargenVerts);
             basisCache_.emplace(basisKey, nullptr);
             return nullptr;
         }
@@ -507,6 +537,10 @@ namespace MORWHA::Engine {
         const CanonicalTriAsset* canon =
             GetOrBuildCanonicalTriAssetLocked(targetRace, targetSex, targetTopology);
         if (!canon || !canon->rig || !canon->chargenTri) {
+            MORWHA_LOG_WARN(
+                "TriProjectorCache: Failed to build canonical TRI asset for target key={} ('{}')",
+                key,
+                targetRace->GetFormEditorID() ? targetRace->GetFormEditorID() : "");
             targetContextCache_.emplace(key, nullptr);
             return nullptr;
         }
@@ -515,6 +549,11 @@ namespace MORWHA::Engine {
             FaceAnchorCatalog::GetSingleton().GatherMorphPoolForRace(targetRace, targetSex);
         auto targetRig = Core::CreateTargetRig(canon->rig, canon->restRightEyeCenter, anchorPool);
         if (!targetRig) {
+            MORWHA_LOG_WARN(
+                "TriProjectorCache: CreateTargetRig failed for target key={} ('{}', verts={})",
+                key,
+                targetRace->GetFormEditorID() ? targetRace->GetFormEditorID() : "",
+                Core::GetRaceRigVertexCount(canon->rig));
             targetContextCache_.emplace(key, nullptr);
             return nullptr;
         }
@@ -1115,7 +1154,7 @@ namespace MORWHA::Engine {
         clampSlotToAllowed(sanitizedAnchor.parts[2], allowedEyes);
         clampSlotToAllowed(sanitizedAnchor.parts[3], allowedMouth);
         Core::SanitizeHeadMorphClearance(
-            geom.rig, sanitizedAnchor, allowedEyes, allowedMouth, isJuvenileTarget);
+            geom.rig, sanitizedAnchor, allowedEyes, allowedMouth, isJuvenileTarget, targetSex);
         return Core::BuildMorphedVerticesFromTri(geom.rig, geom.chargenTri, sanitizedAnchor);
     }
 
@@ -1143,7 +1182,7 @@ namespace MORWHA::Engine {
             return;
         }
         Core::SanitizeHeadMorphClearance(
-            canon->rig, faceMorphs, allowedEyesPresets, allowedMouthPresets, effectiveJuvenile);
+            canon->rig, faceMorphs, allowedEyesPresets, allowedMouthPresets, effectiveJuvenile, targetSex);
     }
 
     std::vector<float> TriProjectorCache::ComputeSpecCrossRaceEarDeltas(
@@ -1186,6 +1225,27 @@ namespace MORWHA::Engine {
             return {};
         }
         return Core::BuildCrossRaceEarMorphDeltas(canonTarget->rig, canonSecondary->rig, seed);
+    }
+
+    std::vector<float> TriProjectorCache::ComputeSpecJuvenileMouthNeutralizationDeltas(
+        RE::TESRace* targetRace,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology) {
+        if (!targetRace || !IsEffectiveChildRace(targetRace)) {
+            return {};
+        }
+        RE::TESRace* unwrappedTarget =
+            UnwrapToPlayableSynthesisRace(targetRace, sex, /*allowChildRace=*/true);
+        if (!unwrappedTarget) {
+            unwrappedTarget = targetRace;
+        }
+        std::lock_guard lock(mutex_);
+        const CanonicalTriAsset* canonTarget =
+            GetOrBuildCanonicalTriAssetLocked(unwrappedTarget, sex, topology);
+        if (!canonTarget || !canonTarget->rig) {
+            return {};
+        }
+        return Core::BuildJuvenileMouthNeutralizationDeltas(canonTarget->rig);
     }
 
 }  // namespace MORWHA::Engine

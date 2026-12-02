@@ -64,13 +64,9 @@ M.O.R.W.H.A inspects pooled Humanoid `kEyes` `.dds` textures at load time to det
 
 ### G. Young Children (`AgeBracket::Child` / `mkid` — Optional Child Overhauls & Race Packs)
 
-M.O.R.W.H.A supports **Vanilla**, **Simple Children + TK Children**, and **RS Children Overhaul** out of the box for Human children and **Chimera Tier-2 `Man × Beast`** young children. Pure **Mer/Orc** and pure **Beast × Beast** young children require an installed child race pack for that group (failing closed cleanly otherwise):
-- **Vanilla or Simple + TK Ecosystem**:
-  - **Mer & Orc Children**: *Kidmer - Adoptable Elf Children* (`Kidmer - Adoptable Elf Children 1_2.esp`)
-  - **Khajiit & Argonian Children**: *BeastHHBB - Adoptable Beast Children* (`BeastHHBB - Adoptable Beast Children.esp`)
-- **RS Children Ecosystem**:
-  - **Mer, Orc, Khajiit & Argonian Children**: *RS Elven and Beast Children* (`RSChildren.esp` — supported seamlessly even though it strips `RACE_DATA::Flag::kChild` to make child races playable, as is base *RS Children Overhaul*'s Playable option)
-  - *(Note: When an installed child skeleton such as RS Children's `skeletonkids.nif` omits `TailBone01`, M.O.R.W.H.A automatically splices `TailBone01`–`TailBone05` into a loose VFS skeleton override at `kDataLoaded` and patches any pre-cached `BSModelDB` prototype skeleton in RAM so animated Tier-2 tails work immediately without restarting.)*
+M.O.R.W.H.A supports **Vanilla**, **RS Children**, and **TK / Simple Children** ecosystems out of the box for Human children and **Chimera Tier-2 `Man × Beast`** young children. Pure **Mer/Orc**, **`Mer × Beast`**, and pure **Beast × Beast** young children require an installed child race pack for that group (failing closed cleanly otherwise).
+
+See the full per-ecosystem dependencies, load order, and troubleshooting guide in **[docs/YOUNG_CHILDREN_GUIDE.md](YOUNG_CHILDREN_GUIDE.md)**.
 
 ---
 

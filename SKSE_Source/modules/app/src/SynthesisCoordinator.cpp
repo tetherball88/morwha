@@ -334,12 +334,8 @@ namespace MORWHA::App {
 
         [[nodiscard]] std::shared_ptr<const std::vector<float>> ResolveSpecEarMorphDeltas(
             const State::DynamicNpcSpec& spec) {
-            if (spec.secondaryRaceRef.IsEmpty()) {
-                return nullptr;
-            }
             auto* primaryRace = Engine::ResolvePluginForm<RE::TESRace>(spec.raceRef);
-            auto* secondaryRace = Engine::ResolvePluginForm<RE::TESRace>(spec.secondaryRaceRef);
-            if (!primaryRace || !secondaryRace || primaryRace == secondaryRace) {
+            if (!primaryRace) {
                 return nullptr;
             }
             Foundation::TopologyPool activeTopo =
@@ -351,9 +347,33 @@ namespace MORWHA::App {
                     primaryRace, spec.sex) != Foundation::TopologyPool::HighPolyHead) {
                 activeTopo = Foundation::TopologyPool::Vanilla;
             }
-            const Foundation::Seed64 earSeed = spec.earMorphSeed.value_or(spec.seed);
-            auto deltas = Engine::TriProjectorCache::GetSingleton().ComputeSpecCrossRaceEarDeltas(
-                primaryRace, secondaryRace, spec.sex, activeTopo, earSeed);
+
+            std::vector<float> deltas;
+            if (!spec.secondaryRaceRef.IsEmpty()) {
+                if (auto* secondaryRace = Engine::ResolvePluginForm<RE::TESRace>(spec.secondaryRaceRef);
+                    secondaryRace && primaryRace != secondaryRace) {
+                    const Foundation::Seed64 earSeed = spec.earMorphSeed.value_or(spec.seed);
+                    deltas = Engine::TriProjectorCache::GetSingleton().ComputeSpecCrossRaceEarDeltas(
+                        primaryRace, secondaryRace, spec.sex, activeTopo, earSeed);
+                }
+            }
+
+            if (spec.ageBracket == Foundation::AgeBracket::Child ||
+                Engine::IsEffectiveChildRace(primaryRace)) {
+                auto mouthDeltas =
+                    Engine::TriProjectorCache::GetSingleton().ComputeSpecJuvenileMouthNeutralizationDeltas(
+                        primaryRace, spec.sex, activeTopo);
+                if (!mouthDeltas.empty()) {
+                    if (deltas.empty()) {
+                        deltas = std::move(mouthDeltas);
+                    } else if (deltas.size() == mouthDeltas.size()) {
+                        for (std::size_t i = 0u; i < deltas.size(); ++i) {
+                            deltas[i] += mouthDeltas[i];
+                        }
+                    }
+                }
+            }
+
             if (deltas.empty()) {
                 return nullptr;
             }

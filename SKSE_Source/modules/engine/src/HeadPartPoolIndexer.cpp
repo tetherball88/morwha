@@ -1,5 +1,6 @@
 #include "morwha/engine/HeadPartPoolIndexer.h"
 
+#include "ChildHeadPartCompatSupport.h"
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/TesNpcHydrator.h"
@@ -461,10 +462,16 @@ namespace MORWHA::Engine {
         [[nodiscard]] bool PassesUnflaggedHairOwnershipSexGate(
             const RE::BGSHeadPart* hp,
             Foundation::Sex sex,
+            bool isChildRace,
             const std::unordered_map<const RE::BGSHeadPart*, std::array<std::uint32_t, 2>>& npcSexUsageCount) {
             if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kHair ||
                 hp->flags.any(RE::BGSHeadPart::Flag::kMale, RE::BGSHeadPart::Flag::kFemale)) {
                 return true;
+            }
+            const std::string_view edid = hp->GetFormEditorID() ? hp->GetFormEditorID() : "";
+            const std::string_view model = hp->model.c_str() ? hp->model.c_str() : "";
+            if (const auto inferredSex = Core::InferUnflaggedHairSex(edid, model); inferredSex.has_value()) {
+                return *inferredSex == sex;
             }
             const auto it = npcSexUsageCount.find(hp);
             if (it == npcSexUsageCount.end()) {
@@ -472,10 +479,11 @@ namespace MORWHA::Engine {
             }
             const std::uint32_t maleUsers = it->second[0];
             const std::uint32_t femaleUsers = it->second[1];
-            if (sex == Foundation::Sex::Female && maleUsers >= 2u && femaleUsers == 0u) {
+            const std::uint32_t minExclusiveUsers = isChildRace ? 1u : 2u;
+            if (sex == Foundation::Sex::Female && maleUsers >= minExclusiveUsers && femaleUsers == 0u) {
                 return false;
             }
-            if (sex == Foundation::Sex::Male && femaleUsers >= 2u && maleUsers == 0u) {
+            if (sex == Foundation::Sex::Male && femaleUsers >= minExclusiveUsers && maleUsers == 0u) {
                 return false;
             }
             return true;
@@ -666,8 +674,11 @@ namespace MORWHA::Engine {
             };
 
             for (const auto* hp : allCandidates) {
-                if (!hp || !MatchesPartSexAndRace(hp, race, sex) ||
-                    (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+                if (!hp || !MatchesPartSexAndRace(hp, race, sex)) {
+                    continue;
+                }
+                if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0 &&
+                    !(isChildRace && IsChildExclusiveValidRaces(hp->validRaces))) {
                     continue;
                 }
                 if (isChildRace && !IsChildExclusiveValidRaces(hp->validRaces)) {
@@ -682,7 +693,8 @@ namespace MORWHA::Engine {
             if (faceRelated && faceRelated->headParts) {
                 for (const auto* hp : *faceRelated->headParts) {
                     if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
-                        (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0 ||
+                        (!isChildRace &&
+                         (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) ||
                         !MatchesSexFlag(hp, sex)) {
                         continue;
                     }
@@ -831,16 +843,17 @@ namespace MORWHA::Engine {
                     continue;
                 }
                 if (!MatchesPartSexAndRace(hp, race, sex) ||
-                    !PassesUnflaggedHairOwnershipSexGate(hp, sex, npcSexUsageCount)) {
-                    continue;
-                }
-                if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+                    !PassesUnflaggedHairOwnershipSexGate(hp, sex, isChildRace, npcSexUsageCount)) {
                     continue;
                 }
                 const bool isChildDedicated =
                     !isChildRace ||
                     IsChildExclusiveValidRaces(hp->validRaces) ||
                     isListedInOwnRaceHeadParts(hp);
+                if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0 &&
+                    !(isChildRace && isChildDedicated)) {
+                    continue;
+                }
                 if (!hp->flags.all(RE::BGSHeadPart::Flag::kPlayable) &&
                     !(isChildRace && isChildDedicated)) {
                     continue;
@@ -897,10 +910,11 @@ namespace MORWHA::Engine {
                         continue;
                     }
                     if (!MatchesSexFlag(hp, sex) ||
-                        !PassesUnflaggedHairOwnershipSexGate(hp, sex, npcSexUsageCount)) {
+                        !PassesUnflaggedHairOwnershipSexGate(hp, sex, isChildRace, npcSexUsageCount)) {
                         continue;
                     }
-                    if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+                    if (!isChildRace &&
+                        (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
                         continue;
                     }
                     if (!isChildRace &&
@@ -1006,7 +1020,8 @@ namespace MORWHA::Engine {
                     return part != nullptr &&
                            part->type.get() == RE::BGSHeadPart::HeadPartType::kMisc &&
                            !part->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) &&
-                           (part->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) == 0 &&
+                           (isChildRace ||
+                            (part->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) == 0) &&
                            MatchesSexFlag(part, sex) &&
                            IsAuthoritativeMasterForRace(part->GetFile(0), race) &&
                            HeadPartPoolIndexer::IsPartCompatibleWithTopology(part, topology, smpLoaded, isChildRace);
@@ -1204,7 +1219,8 @@ namespace MORWHA::Engine {
         if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart)) {
             return false;
         }
-        if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+        if (!allowStaticChildParts &&
+            (hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
             return false;
         }
         if (!smpLoaded && IsSmpHairPart(hp)) {
@@ -1246,6 +1262,8 @@ namespace MORWHA::Engine {
             MORWHA_LOG_WARN("HeadPartPoolIndexer::BuildIndex: TESDataHandler unavailable");
             return;
         }
+
+        const std::size_t patchedChildChargenTris = BindCompatibleChildChargenMorphs(dataHandler);
 
         // Pass 1: TESNPC ownership graph scan (separates pure cosmetic packs from follower/overhaul ESPs)
         // and native racial morph preset harvesting immune to RaceMenu skee64.dll bAllowAllMorphs=1.
@@ -1318,7 +1336,8 @@ namespace MORWHA::Engine {
             if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart)) {
                 continue;
             }
-            if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+            if ((hp->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0 &&
+                !IsChildExclusiveValidRaces(hp->validRaces)) {
                 continue;
             }
             if (!smpLoaded && IsSmpHairPart(hp)) {
@@ -1425,6 +1444,74 @@ namespace MORWHA::Engine {
             }
         }
 
+        // Backfill sparse Man/Mer custom child race hair pools (e.g. unpatched Kidmer races omitted
+        // from HeadPartsChildren) with dome-clearance-verified hairs from the richest Man child race.
+        std::size_t backfilledChildHairPools = 0u;
+        {
+            std::array<const std::vector<RE::BGSHeadPart*>*, 2> donorChildHairs{ nullptr, nullptr };
+            std::array<bool, 2> donorIsNord{ false, false };
+            for (const auto& [key, dualPool] : pools_) {
+                const RE::TESRace* r = dualPool.race;
+                if (!r || !IsEffectiveChildRace(r) ||
+                    ClassifyEffectiveChildMacroGroup(r) != Core::MortalMacroGroup::Man) {
+                    continue;
+                }
+                const std::size_t sexIdx = static_cast<std::size_t>(key & 1ull);
+                const auto& hairs = dualPool.vanilla.hairs;
+                if (hairs.size() < 2u) {
+                    continue;
+                }
+                const bool isNord =
+                    r->GetFile(0) != nullptr &&
+                    EqualsCaseInsensitive(r->GetFile(0)->GetFilename(), "Skyrim.esm") &&
+                    r->GetLocalFormID() == 0x02C65Bu;
+                if (!donorChildHairs[sexIdx] ||
+                    hairs.size() > donorChildHairs[sexIdx]->size() ||
+                    (hairs.size() == donorChildHairs[sexIdx]->size() && isNord && !donorIsNord[sexIdx])) {
+                    donorChildHairs[sexIdx] = &hairs;
+                    donorIsNord[sexIdx] = isNord;
+                }
+            }
+
+            for (auto& [key, dualPool] : pools_) {
+                const RE::TESRace* r = dualPool.race;
+                if (!r || !IsEffectiveChildRace(r) || !dualPool.vanilla.primaryFace ||
+                    dualPool.vanilla.hairs.size() > 1u) {
+                    continue;
+                }
+                const auto grp = ClassifyEffectiveChildMacroGroup(r);
+                if (grp == Core::MortalMacroGroup::Beast || grp == Core::MortalMacroGroup::Other) {
+                    continue;
+                }
+                const std::size_t sexIdx = static_cast<std::size_t>(key & 1ull);
+                const auto* srcHairs = donorChildHairs[sexIdx];
+                if (!srcHairs || srcHairs->size() < 2u) {
+                    continue;
+                }
+                const std::size_t beforeCount = dualPool.vanilla.hairs.size();
+                for (auto* candHair : *srcHairs) {
+                    if (candHair &&
+                        IsEligibleChildHairMesh(
+                            candHair,
+                            dualPool.vanilla.primaryFace,
+                            childHairEligibleCache,
+                            childNifBytesCache)) {
+                        AppendUniquePart(dualPool.vanilla.hairs, candHair);
+                    }
+                }
+                if (dualPool.vanilla.hairs.size() > beforeCount) {
+                    ++backfilledChildHairPools;
+                    MORWHA_LOG_DEBUG(
+                        "HeadPartPoolIndexer: Backfilled child race {:08X} ('{}', sex={}) hair pool {} -> {} from canonical Man child pool",
+                        r->GetFormID(),
+                        r->GetFormEditorID() ? r->GetFormEditorID() : "",
+                        sexIdx,
+                        beforeCount,
+                        dualPool.vanilla.hairs.size());
+                }
+            }
+        }
+
         for (auto& [key, slots] : nativeMorphPresets_) {
             (void)key;
             for (auto& vec : slots) {
@@ -1462,13 +1549,15 @@ namespace MORWHA::Engine {
 
         built_ = true;
         MORWHA_LOG_INFO(
-            "HeadPartPoolIndexer: Indexed {} race/sex entries (HPH available={}, HPH ready={}, quarantined custom={}, bespoke={}, crownBaldHair={})",
+            "HeadPartPoolIndexer: Indexed {} race/sex entries (HPH available={}, HPH ready={}, quarantined custom={}, bespoke={}, crownBaldHair={}, patchedChildTris={}, backfilledChildHairPools={})",
             pools_.size(),
             highPolyHeadAvailable_,
             hphReadyEntries,
             quarantinedCount,
             bespokeSkippedCount,
-            crownBaldCount);
+            crownBaldCount,
+            patchedChildChargenTris,
+            backfilledChildHairPools);
     }
 
     Foundation::TopologyPool HeadPartPoolIndexer::SelectPreferredTopology(
@@ -2024,6 +2113,17 @@ namespace MORWHA::Engine {
         if (!a || !b ||
             a->type.get() != RE::BGSHeadPart::HeadPartType::kEyebrows ||
             b->type.get() != RE::BGSHeadPart::HeadPartType::kEyebrows) {
+            return false;
+        }
+        const auto sigA = MakeGeometrySignature(a);
+        const auto sigB = MakeGeometrySignature(b);
+        return !sigA.model.empty() && sigA == sigB;
+    }
+
+    bool HeadPartPoolIndexer::HaveIdenticalHeadPartGeometry(
+        const RE::BGSHeadPart* a,
+        const RE::BGSHeadPart* b) noexcept {
+        if (!a || !b || a->type.get() != b->type.get()) {
             return false;
         }
         const auto sigA = MakeGeometrySignature(a);

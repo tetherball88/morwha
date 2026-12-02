@@ -3,6 +3,7 @@
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/FormRefResolver.h"
+#include "morwha/engine/HeadPartPoolIndexer.h"
 #include "morwha/engine/TesNpcHydrator.h"
 #include "morwha/engine/VfsAssetReader.h"
 
@@ -235,13 +236,51 @@ namespace MORWHA::Engine {
     }
 
     RE::BGSTextureSet* ResolveComplexionForAgeAndRace(
-        RE::TESRace*,
+        RE::TESRace* targetRace,
         const RE::TESRace::FaceRelatedData* faceRelated,
-        Foundation::Sex,
+        Foundation::Sex sex,
         Foundation::AgeBracket effectiveBracket,
         Foundation::Seed64 seed) {
         if (!faceRelated) {
             return nullptr;
+        }
+
+        // Custom races (e.g. BeastHHBB child subraces) often bind their matching head TextureSet
+        // directly on their kFace BGSHeadPart while leaving defaultFaceDetailsTextureSet null and
+        // inheriting leftover vanilla Skyrim.esm faceDetailsTextureSets from a duplicated parent
+        // race. Preserve the race's mod-owned head TextureSet instead of overwriting it with an
+        // unrelated vanilla face texture that mismatches the race's custom body skin.
+        if (targetRace && !faceRelated->defaultFaceDetailsTextureSet) {
+            const auto* raceOrigin = targetRace->GetFile(0);
+            const std::string_view originName = raceOrigin ? raceOrigin->GetFilename() : "";
+            const bool isVanillaRace =
+                originName.empty() ||
+                HeadPartPoolIndexer::EqualsCaseInsensitive(originName, "Skyrim.esm") ||
+                HeadPartPoolIndexer::EqualsCaseInsensitive(originName, "Update.esm") ||
+                HeadPartPoolIndexer::EqualsCaseInsensitive(originName, "Dawnguard.esm") ||
+                HeadPartPoolIndexer::EqualsCaseInsensitive(originName, "HearthFires.esm") ||
+                HeadPartPoolIndexer::EqualsCaseInsensitive(originName, "Dragonborn.esm");
+            if (!isVanillaRace) {
+                bool hasModOwnedFaceDetail = false;
+                if (faceRelated->faceDetailsTextureSets) {
+                    for (const auto* tex : *faceRelated->faceDetailsTextureSets) {
+                        if (tex && !tex->IsDeleted() && tex->GetFile(0) == raceOrigin) {
+                            hasModOwnedFaceDetail = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasModOwnedFaceDetail) {
+                    const RE::SEX reSex =
+                        (sex == Foundation::Sex::Female) ? RE::SEX::kFemale : RE::SEX::kMale;
+                    if (auto* facePart = targetRace->GetHeadPartByType(
+                            RE::BGSHeadPart::HeadPartType::kFace, reSex);
+                        facePart && facePart->textureSet && !facePart->textureSet->IsDeleted() &&
+                        facePart->textureSet->GetFile(0) == raceOrigin) {
+                        return facePart->textureSet;
+                    }
+                }
+            }
         }
 
         std::vector<RE::BGSTextureSet*> candidates;

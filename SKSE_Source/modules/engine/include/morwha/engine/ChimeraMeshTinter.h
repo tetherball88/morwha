@@ -8,6 +8,7 @@ namespace RE {
     class Actor;
     class BSFaceGenNiNode;
     class NiAVObject;
+    class TESNPC;
 }
 
 namespace MORWHA::Engine {
@@ -22,5 +23,13 @@ namespace MORWHA::Engine {
         std::optional<Foundation::RgbColor> tailColor,
         std::optional<Foundation::RgbColor> hornColor,
         std::optional<Foundation::RgbColor> earColor = std::nullopt);
+
+    /// Normalizes runtime kHairTint multipliers on an actor's loaded kHair headpart geometries
+    /// (and hairlines) against their decoded diffuse luminance so darkened retextures (e.g.
+    /// Vanilla Hair - Salt and Wind) match standard modded hair brightness (e.g. KS Hairdos).
+    void ApplyCompensatedActorHairTint(
+        const RE::TESNPC* npc,
+        RE::BSFaceGenNiNode* faceNode,
+        Foundation::RgbColor baseHairColor);
 
 }  // namespace MORWHA::Engine

@@ -518,6 +518,9 @@ namespace MORWHA::Core {
         std::span<const std::uint8_t> eyeNifBytesA,
         std::span<const std::uint8_t> eyeNifBytesB);
     [[nodiscard]] bool IsHairMeshCrownSparse(std::span<const std::uint8_t> nifBytes);
+    [[nodiscard]] std::optional<Foundation::Sex> InferUnflaggedHairSex(
+        std::string_view editorId,
+        std::string_view modelPath) noexcept;
     [[nodiscard]] bool IsChildHairMeshEligible(std::span<const std::uint8_t> nifBytes);
     [[nodiscard]] bool IsChildHairCompatibleWithHeadMesh(
         std::span<const std::uint8_t> hairNifBytes,
@@ -526,6 +529,9 @@ namespace MORWHA::Core {
         std::span<const std::uint8_t> outfitTorsoNifBytes,
         std::span<const std::uint8_t> childHeadNifBytes,
         std::span<const std::uint8_t> childBodyNifBytes);
+    [[nodiscard]] bool IsMeshCompatibleWithChargenTri(
+        std::span<const std::uint8_t> meshNifBytes,
+        std::span<const std::uint8_t> chargenTriBytes);
     [[nodiscard]] bool HasNifBoneNode(
         std::span<const std::uint8_t> nifBytes,
         std::string_view boneName) noexcept;
@@ -589,7 +595,8 @@ namespace MORWHA::Core {
         std::span<const float> optionalEyeRaceDeltas,
         std::span<const std::uint32_t> optionalHeadTriangles,
         std::span<const MorphDeltaView> optionalEyeExprMorphs,
-        const MouthRigInput& optionalMouthRig = {});
+        const MouthRigInput& optionalMouthRig = {},
+        std::span<const float> optionalHeadNifVertices = {});
 
     [[nodiscard]] RaceRigPtr CreateRaceRigFromTriAssets(
         const OpaqueTriAsset* headChargenTri,
@@ -605,7 +612,8 @@ namespace MORWHA::Core {
         const OpaqueTriAsset* optionalMouthRaceTri,
         const OpaqueTriAsset* optionalMouthExprTri,
         std::string_view primaryRaceEdid,
-        std::string_view fallbackRaceEdid);
+        std::string_view fallbackRaceEdid,
+        std::span<const float> optionalHeadNifVertices = {});
 
     [[nodiscard]] std::uint32_t GetRaceRigVertexCount(const OpaqueRaceRig* rig) noexcept;
 
@@ -634,7 +642,8 @@ namespace MORWHA::Core {
         Foundation::FaceMorphVector& ioFaceMorphs,
         std::span<const std::int32_t> allowedEyesPresets = {},
         std::span<const std::int32_t> allowedMouthPresets = {},
-        bool isJuvenileTarget = false);
+        bool isJuvenileTarget = false,
+        std::optional<Foundation::Sex> optionalTargetSex = std::nullopt);
 
     [[nodiscard]] MeshProjectionOutput ProjectDonorMeshesToTargetMorphs(
         const MeshProjectionRequest& request);
@@ -643,6 +652,9 @@ namespace MORWHA::Core {
         const OpaqueRaceRig* targetRig,
         const OpaqueRaceRig* secondaryRig,
         Foundation::Seed64 seed);
+
+    [[nodiscard]] std::vector<float> BuildJuvenileMouthNeutralizationDeltas(
+        const OpaqueRaceRig* targetRig);
 
     // --- Eye Sampling & Pool Selection ---
     [[nodiscard]] EyeSample AnalyzeEyeMipmaps(
@@ -700,6 +712,25 @@ namespace MORWHA::Core {
         Foundation::AgeBracket effectiveBracket,
         Foundation::RgbColor baseHairColor,
         bool allowHairSilvering,
+        Foundation::Seed64 seed) noexcept;
+
+    enum class ChildFaceVariantKind : std::uint8_t {
+        Excluded = 0,
+        Clean = 1,
+        Freckles = 2,
+        Rough = 3,
+        RoughFreckles = 4
+    };
+
+    [[nodiscard]] ChildFaceVariantKind ClassifyChildFaceHeadPartVariant(
+        std::string_view editorId,
+        std::string_view textureSetEditorId,
+        std::string_view diffusePath,
+        std::string_view detailPath) noexcept;
+
+    [[nodiscard]] std::size_t SelectChildFaceHeadPartVariantIndex(
+        std::span<const ChildFaceVariantKind> kinds,
+        std::size_t primaryIndex,
         Foundation::Seed64 seed) noexcept;
 
     [[nodiscard]] std::vector<std::uint32_t> SelectSkyrimVoicePoolCandidates(
@@ -770,9 +801,20 @@ namespace MORWHA::Core {
         Foundation::Seed64 seed,
         std::optional<InheritedParentSlot> forcedRaceParent = std::nullopt) noexcept;
 
+    struct HairTintCompensation {
+        float r{ 0.0f };
+        float g{ 0.0f };
+        float b{ 0.0f };
+        bool adjusted{ false };
+    };
+
     [[nodiscard]] Float3 ComputeShaderTintFactors(
         Foundation::RgbColor targetColor,
         Foundation::RgbColor sampleColor) noexcept;
+
+    [[nodiscard]] HairTintCompensation ComputeCompensatedHairTint(
+        Foundation::RgbColor baseHairColor,
+        Foundation::RgbColor hairDiffuseMeanSrgb) noexcept;
 
     [[nodiscard]] ChimeraPigmentResult SynthesizeChimeraPigment(
         ChimeraLineageKind lineage,
@@ -837,6 +879,12 @@ namespace MORWHA::Core {
         Foundation::RgbColor npcSkinColor,
         bool hasKhajiitTail,
         std::optional<Foundation::RgbColor> tailColor) noexcept;
+
+    void CalibrateChildHybridBaseDiffuse(
+        std::span<std::uint8_t> ioBaseDiffuseRgba,
+        std::uint32_t width,
+        std::uint32_t height,
+        const ParallelForSliceFn& parallelFor = {});
 
     [[nodiscard]] bool BuildHybridDiffuseDds(
         std::span<const std::uint8_t> baseDiffuseRgba,

@@ -121,6 +121,11 @@ namespace MORWHA::Engine {
             Foundation::TopologyPool topology,
             Foundation::Seed64 seed);
 
+        [[nodiscard]] std::vector<float> ComputeSpecJuvenileMouthNeutralizationDeltas(
+            RE::TESRace* targetRace,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology);
+
     private:
         struct CanonicalTriAsset {
             const Core::OpaqueTriAsset* chargenTri{ nullptr };

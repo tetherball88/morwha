@@ -615,7 +615,9 @@ namespace MORWHA::Engine {
                 ct.diskPath = std::filesystem::path(kGeneratedDiskDir) / (ct.stem + ".dds");
 
                 std::uint64_t fp = 0xCBF29CE484222325ull;
+                constexpr std::uint32_t kChildDiffuseCalibrationVersion = 1u;
                 FnvMixBytes(fp, &cacheFormatVersion, sizeof(cacheFormatVersion));
+                FnvMixBytes(fp, &kChildDiffuseCalibrationVersion, sizeof(kChildDiffuseCalibrationVersion));
                 FnvMixBytes(fp, &diffDims.width, sizeof(diffDims.width));
                 FnvMixBytes(fp, &diffDims.height, sizeof(diffDims.height));
                 FnvMixBytes(fp, &c->primaryRgb, sizeof(c->primaryRgb));
@@ -638,10 +640,13 @@ namespace MORWHA::Engine {
         }
 
         std::vector<std::uint8_t> baseDiff, baseNorm, baseSpec, baseSk;
-        if (needBaseDiff &&
-            !DecodeVfsTexOrSolid(
-                srcPaths.diffuseRel, diffDims.width, diffDims.height, { 184u, 154u, 138u, 255u }, baseDiff)) {
-            return false;
+        if (needBaseDiff) {
+            if (!DecodeVfsTexOrSolid(
+                    srcPaths.diffuseRel, diffDims.width, diffDims.height, { 184u, 154u, 138u, 255u }, baseDiff)) {
+                return false;
+            }
+            Core::CalibrateChildHybridBaseDiffuse(
+                baseDiff, diffDims.width, diffDims.height, ParallelSliceRunner);
         }
         if (needBaseNorm) {
             const std::array<std::uint8_t, 4> normFallback = usesMsn

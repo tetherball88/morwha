@@ -134,6 +134,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/morwha-build
 
 ## Documentation & License
 
+- [docs/PLAYER_SETUP_GUIDE.md](docs/PLAYER_SETUP_GUIDE.md) — Plain-English player guide for young children and beast chimera requirements
+- [docs/YOUNG_CHILDREN_GUIDE.md](docs/YOUNG_CHILDREN_GUIDE.md) — Detailed young children dependencies, load order, and troubleshooting (Vanilla, RS Children, and TK / Simple Children ecosystems)
 - [docs/CHIMERA_REQUIREMENTS.md](docs/CHIMERA_REQUIREMENTS.md) — Tier-2 chimera mod setup, body support, and `MORWHA.ini` reference
 - [docs/CONSOLE_COMMANDS.md](docs/CONSOLE_COMMANDS.md) — Complete `mspawn` console command reference
 - [docs/MODDER_API_REFERENCE.md](docs/MODDER_API_REFERENCE.md) — C++ Public C ABI v1, runtime `MORWHA_*` keywords, Papyrus / JSON API, and `.json`/`.jslot` extension packs

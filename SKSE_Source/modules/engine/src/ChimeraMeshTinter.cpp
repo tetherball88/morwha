@@ -187,14 +187,13 @@ namespace MORWHA::Engine {
             }
         }
 
-        [[nodiscard]] Foundation::RgbColor ResolveGeometryDiffuseRgb(
+        [[nodiscard]] std::optional<Foundation::RgbColor> TryResolveGeometryDiffuseRgb(
             RE::BSGeometry* geom,
             const RE::BSLightingShaderMaterialBase* mat) {
-            constexpr Foundation::RgbColor kNeutralFallback{ 128u, 128u, 128u };
             const std::string vfsPath = ResolveMaterialDiffuseVfsPath(mat);
             const auto cached = GetOrDecodeDiffuseMip(vfsPath);
             if (!cached || !cached->hasDecoded) {
-                return kNeutralFallback;
+                return std::nullopt;
             }
 
             std::vector<float> uvs;
@@ -232,6 +231,13 @@ namespace MORWHA::Engine {
             }
 
             return cached->wholeMean;
+        }
+
+        [[nodiscard]] Foundation::RgbColor ResolveGeometryDiffuseRgb(
+            RE::BSGeometry* geom,
+            const RE::BSLightingShaderMaterialBase* mat) {
+            constexpr Foundation::RgbColor kNeutralFallback{ 128u, 128u, 128u };
+            return TryResolveGeometryDiffuseRgb(geom, mat).value_or(kNeutralFallback);
         }
 
         [[nodiscard]] RE::BSLightingShaderProperty* ResolveLightingShader(RE::BSGeometry* geom) noexcept {
@@ -562,6 +568,91 @@ namespace MORWHA::Engine {
                 tailGeomTinted,
                 hornGeomTinted,
                 earGeomTinted);
+        }
+    }
+
+    void ApplyCompensatedActorHairTint(
+        const RE::TESNPC* npc,
+        RE::BSFaceGenNiNode* faceNode,
+        Foundation::RgbColor baseHairColor) {
+        if (!npc || !faceNode || !npc->headParts || npc->numHeadParts <= 0) {
+            return;
+        }
+
+        std::size_t adjustedGeoms = 0u;
+        Foundation::RgbColor lastDiff{};
+        Core::HairTintCompensation lastComp{};
+
+        auto compensateSubtree = [&](RE::NiAVObject* subtree) {
+            if (!subtree) {
+                return;
+            }
+            RE::BSVisit::TraverseScenegraphGeometries(
+                subtree,
+                [&](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
+                    auto* lightingShader = ResolveLightingShader(geom);
+                    if (!lightingShader ||
+                        lightingShader->material->GetFeature() !=
+                            RE::BSShaderMaterial::Feature::kHairTint) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    }
+                    auto* oldBaseMat =
+                        static_cast<RE::BSLightingShaderMaterialBase*>(lightingShader->material);
+                    const auto diffuseOpt = TryResolveGeometryDiffuseRgb(geom, oldBaseMat);
+                    if (!diffuseOpt.has_value()) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    }
+                    const auto comp = Core::ComputeCompensatedHairTint(baseHairColor, *diffuseOpt);
+                    if (!comp.adjusted) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    }
+                    lightingShader = EnsureUniqueLightingShader(geom, lightingShader);
+                    oldBaseMat =
+                        static_cast<RE::BSLightingShaderMaterialBase*>(lightingShader->material);
+                    if (oldBaseMat &&
+                        InstallUniqueTintedMaterial<RE::BSLightingShaderMaterialHairTint>(
+                            lightingShader,
+                            oldBaseMat,
+                            RE::NiColor{ comp.r, comp.g, comp.b },
+                            /*matteKeratinFinish=*/false)) {
+                        RebuildGeometryShaderPasses(lightingShader, geom);
+                        ++adjustedGeoms;
+                        lastDiff = *diffuseOpt;
+                        lastComp = comp;
+                    }
+                    return RE::BSVisit::BSVisitControl::kContinue;
+                });
+        };
+
+        for (std::int8_t i = 0; i < npc->numHeadParts; ++i) {
+            const RE::BGSHeadPart* hp = npc->headParts[i];
+            if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kHair) {
+                continue;
+            }
+            if (!hp->formEditorID.empty()) {
+                compensateSubtree(faceNode->GetObjectByName(hp->formEditorID));
+            }
+            for (const auto* extra : hp->extraParts) {
+                if (extra && !extra->formEditorID.empty()) {
+                    compensateSubtree(faceNode->GetObjectByName(extra->formEditorID));
+                }
+            }
+        }
+
+        if (adjustedGeoms > 0u) {
+            MORWHA_LOG_INFO(
+                "ChimeraMeshTinter: Compensated hair diffuse on base {:08X} (geoms={}, diffuse=({},{},{}), base=({},{},{}), tint=({:.2f},{:.2f},{:.2f}))",
+                npc->GetFormID(),
+                adjustedGeoms,
+                lastDiff.r,
+                lastDiff.g,
+                lastDiff.b,
+                baseHairColor.r,
+                baseHairColor.g,
+                baseHairColor.b,
+                lastComp.r,
+                lastComp.g,
+                lastComp.b);
         }
     }
 

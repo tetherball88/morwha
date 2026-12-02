@@ -657,14 +657,14 @@ namespace MORWHA::Engine {
                             const bool nowShadow = (plan.eyeshadow.alpha > 0u);
                             const bool nowBlush = (plan.blush.alpha > 0u);
                             const bool lipShifted = !prevLip ||
-                                ColorDistanceSq(prevLip->color, plan.lip.color) >= 900u ||
+                                ColorDistanceSq(prevLip->color, plan.lip.color) >= 500u ||
                                 std::abs(static_cast<int>(prevLip->interpolationValue) -
-                                         static_cast<int>(plan.lip.alpha)) >= 14;
+                                         static_cast<int>(plan.lip.alpha)) >= 8;
                             const bool shadowShifted = (nowShadow != prevHadShadow) ||
                                 (nowShadow && prevShadow &&
-                                 (ColorDistanceSq(prevShadow->color, plan.eyeshadow.color) >= 700u ||
+                                 (ColorDistanceSq(prevShadow->color, plan.eyeshadow.color) >= 450u ||
                                   std::abs(static_cast<int>(prevShadow->interpolationValue) -
-                                           static_cast<int>(plan.eyeshadow.alpha)) >= 14));
+                                           static_cast<int>(plan.eyeshadow.alpha)) >= 8));
                             if (nowBlush == prevHadBlush && !lipShifted && !shadowShifted) {
                                 continue;
                             }

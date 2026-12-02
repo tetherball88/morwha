@@ -66,6 +66,10 @@ namespace MORWHA::Engine {
             const RE::BGSHeadPart* a,
             const RE::BGSHeadPart* b) noexcept;
 
+        [[nodiscard]] static bool HaveIdenticalHeadPartGeometry(
+            const RE::BGSHeadPart* a,
+            const RE::BGSHeadPart* b) noexcept;
+
         [[nodiscard]] static bool IsAuthoritativeBaseOrHphPart(
             const RE::BGSHeadPart* hp) noexcept;
 

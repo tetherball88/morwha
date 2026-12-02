@@ -28,6 +28,7 @@
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -635,8 +636,10 @@ namespace MORWHA::Engine {
                 if (!IsHeadPartAllowedForHydration(part, race, sex, topology, smpLoaded)) {
                     continue;
                 }
-                if (!part->flags.all(RE::BGSHeadPart::Flag::kPlayable) ||
-                    (part->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0) {
+                const bool isChildFallback = (race != nullptr) && IsEffectiveChildRace(race);
+                if (!isChildFallback &&
+                    (!part->flags.all(RE::BGSHeadPart::Flag::kPlayable) ||
+                     (part->GetFormFlags() & RE::BGSHeadPart::RecordFlags::kNonPlayable) != 0)) {
                     continue;
                 }
                 if (part->flags.any(RE::BGSHeadPart::Flag::kMale, RE::BGSHeadPart::Flag::kFemale)) {
@@ -679,9 +682,9 @@ namespace MORWHA::Engine {
             const RE::SEX reSex =
                 (spec.sex == Foundation::Sex::Female) ? RE::SEX::kFemale : RE::SEX::kMale;
 
-            auto findMatchingBodyArma = [&](const State::PluginFormRef& outfitRef) -> RE::TESObjectARMA* {
-                auto* outfit = ResolvePluginForm<RE::BGSOutfit>(outfitRef);
-                if (!outfit) {
+            auto findMatchingBodyArmaForOutfit =
+                [&](const RE::BGSOutfit* outfit, bool allowChildArmorParent) -> RE::TESObjectARMA* {
+                if (!outfit || outfit->IsDeleted()) {
                     return nullptr;
                 }
                 for (auto* item : outfit->outfitItems) {
@@ -708,7 +711,9 @@ namespace MORWHA::Engine {
                             return arma;
                         }
                     }
-                    if (targetRace->armorParentRace && IsEffectiveChildRace(targetRace->armorParentRace)) {
+                    if (allowChildArmorParent &&
+                        targetRace->armorParentRace &&
+                        IsEffectiveChildRace(targetRace->armorParentRace)) {
                         for (auto* arma : armo->armorAddons) {
                             if (matchesRace(arma, targetRace->armorParentRace)) {
                                 return arma;
@@ -717,6 +722,10 @@ namespace MORWHA::Engine {
                     }
                 }
                 return nullptr;
+            };
+            auto findMatchingBodyArma = [&](const State::PluginFormRef& outfitRef) -> RE::TESObjectARMA* {
+                return findMatchingBodyArmaForOutfit(
+                    ResolvePluginForm<RE::BGSOutfit>(outfitRef), /*allowChildArmorParent=*/true);
             };
 
             std::vector<std::uint8_t> headNifBytes;
@@ -761,6 +770,176 @@ namespace MORWHA::Engine {
                     }
                 }
                 childOutfits.push_back(candRef);
+            }
+
+            // Modded child races (e.g. BeastHHBB, Fertility Mode Mer/Beast child races) often ship
+            // their own body meshes and race-specific day outfits rather than patching vanilla
+            // ClothesChild01..05 ARMAs. Discover race-native day outfits worn by non-dynamic NPCs
+            // of the same race / plugin+macroGroup so they neither spawn naked nor fall back to
+            // mismatched human child torsos with neck gaps.
+            if (childOutfits.empty() && dh != nullptr) {
+                auto vfsMeshExists = [](std::string_view rawModel) {
+                    if (rawModel.empty()) {
+                        return false;
+                    }
+                    const std::string vfsPath = BuildMeshVfsPath(rawModel);
+                    if (vfsPath.empty()) {
+                        return false;
+                    }
+                    std::array<std::uint8_t, 16u> hdr{};
+                    std::size_t readBytes = 0u;
+                    std::size_t totalBytes = 0u;
+                    return ReadVfsFileHeaderAndTotalSize(vfsPath, hdr, readBytes, totalBytes) &&
+                           totalBytes > 16u;
+                };
+                auto hasCompleteWeightSliderPair = [&](const RE::TESObjectARMA* arma) {
+                    if (!arma) {
+                        return false;
+                    }
+                    const char* rawModel = arma->bipedModels[sexIdx].model.c_str();
+                    if (!rawModel || rawModel[0] == '\0' || !vfsMeshExists(rawModel)) {
+                        return false;
+                    }
+                    if (arma->data.modelRange[sexIdx] == 0) {
+                        return true;
+                    }
+                    const std::string_view sv(rawModel);
+                    if (sv.size() >= 6u &&
+                        (HeadPartPoolIndexer::EqualsCaseInsensitive(sv.substr(sv.size() - 6u), "_0.nif") ||
+                         HeadPartPoolIndexer::EqualsCaseInsensitive(sv.substr(sv.size() - 6u), "_1.nif"))) {
+                        std::string paired(sv);
+                        paired[paired.size() - 5u] = (paired[paired.size() - 5u] == '0') ? '1' : '0';
+                        return vfsMeshExists(paired);
+                    }
+                    return true;
+                };
+                auto outfitHasHeadwear = [](const RE::BGSOutfit* outfit) noexcept {
+                    if (!outfit) {
+                        return false;
+                    }
+                    for (const auto* item : outfit->outfitItems) {
+                        const auto* armo = item ? item->As<RE::TESObjectARMO>() : nullptr;
+                        if (armo &&
+                            (armo->HasPartOf(Slot::kHead) ||
+                             armo->HasPartOf(Slot::kHair) ||
+                             armo->HasPartOf(Slot::kLongHair) ||
+                             armo->HasPartOf(Slot::kCirclet))) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                std::unordered_set<const RE::BGSOutfit*> observedSleepOutfits;
+                for (const auto* npc : dh->GetFormArray<RE::TESNPC>()) {
+                    if (npc && !npc->IsDeleted() && !npc->IsDynamicForm() && npc->sleepOutfit) {
+                        observedSleepOutfits.insert(npc->sleepOutfit);
+                    }
+                }
+                auto isSleepOutfit = [&](const RE::BGSOutfit* outfit) noexcept {
+                    if (!outfit) {
+                        return true;
+                    }
+                    if (observedSleepOutfits.contains(outfit)) {
+                        return true;
+                    }
+                    const char* edid = outfit->GetFormEditorID();
+                    return edid != nullptr &&
+                           HeadPartPoolIndexer::ContainsCaseInsensitive(edid, "sleep");
+                };
+
+                struct ModOutfitCandidate {
+                    State::PluginFormRef ref{};
+                    bool hasHeadwear{ false };
+                    bool completeWeightPair{ true };
+                };
+                std::vector<ModOutfitCandidate> modCandidates;
+                auto considerModOutfit = [&](RE::BGSOutfit* outfit, bool allowChildArmorParent) {
+                    if (!outfit || outfit->IsDeleted() || isSleepOutfit(outfit)) {
+                        return;
+                    }
+                    auto* arma = findMatchingBodyArmaForOutfit(outfit, allowChildArmorParent);
+                    if (!arma) {
+                        return;
+                    }
+                    const char* rawModel = arma->bipedModels[sexIdx].model.c_str();
+                    if (!rawModel || rawModel[0] == '\0' || !vfsMeshExists(rawModel)) {
+                        return;
+                    }
+                    auto ref = MakePluginFormRef(outfit);
+                    if (ref.IsEmpty()) {
+                        return;
+                    }
+                    const bool exists = std::ranges::any_of(modCandidates, [&](const auto& c) {
+                        return c.ref == ref;
+                    });
+                    if (!exists) {
+                        modCandidates.push_back(ModOutfitCandidate{
+                            .ref = std::move(ref),
+                            .hasHeadwear = outfitHasHeadwear(outfit),
+                            .completeWeightPair = hasCompleteWeightSliderPair(arma)
+                        });
+                    }
+                };
+
+                const RE::TESFile* targetOriginFile = targetRace->GetFile(0);
+                const std::string targetStem = ClassifyChildRaceStemForHydrator(targetRace);
+                const Core::MortalMacroGroup targetGroup = Core::ClassifyMortalMacroGroup(
+                    targetStem, targetRace->GetFormEditorID() ? targetRace->GetFormEditorID() : "");
+
+                for (const auto* npc : dh->GetFormArray<RE::TESNPC>()) {
+                    if (!npc || npc->IsDeleted() || npc->IsDynamicForm() || !npc->race ||
+                        !npc->defaultOutfit) {
+                        continue;
+                    }
+                    if (const auto* defFile = npc->GetFile(0);
+                        defFile && HeadPartPoolIndexer::EqualsCaseInsensitive(defFile->GetFilename(), "DPF.esp")) {
+                        continue;
+                    }
+                    if (npc->race == targetRace) {
+                        considerModOutfit(npc->defaultOutfit, /*allowChildArmorParent=*/true);
+                    } else if (targetOriginFile != nullptr &&
+                               npc->race->GetFile(0) == targetOriginFile &&
+                               IsEffectiveChildRace(npc->race)) {
+                        const std::string npcStem = ClassifyChildRaceStemForHydrator(npc->race);
+                        const Core::MortalMacroGroup npcGroup = Core::ClassifyMortalMacroGroup(
+                            npcStem, npc->race->GetFormEditorID() ? npc->race->GetFormEditorID() : "");
+                        if (npcGroup == targetGroup) {
+                            considerModOutfit(npc->defaultOutfit, /*allowChildArmorParent=*/false);
+                        }
+                    }
+                }
+
+                if (modCandidates.empty() && targetOriginFile != nullptr) {
+                    const RE::TESFile* targetWinFile = targetRace->GetFile();
+                    for (auto* outfit : dh->GetFormArray<RE::BGSOutfit>()) {
+                        if (!outfit || outfit->IsDeleted()) {
+                            continue;
+                        }
+                        if (outfit->GetFile(0) == targetOriginFile ||
+                            (targetWinFile != nullptr && outfit->GetFile() == targetWinFile)) {
+                            considerModOutfit(outfit, /*allowChildArmorParent=*/false);
+                        }
+                    }
+                }
+
+                if (!modCandidates.empty()) {
+                    const bool anyHatless = std::ranges::any_of(modCandidates, [](const auto& c) {
+                        return !c.hasHeadwear;
+                    });
+                    if (anyHatless) {
+                        std::erase_if(modCandidates, [](const auto& c) { return c.hasHeadwear; });
+                    }
+                    const bool anyCompleteWeight = std::ranges::any_of(modCandidates, [](const auto& c) {
+                        return c.completeWeightPair;
+                    });
+                    if (anyCompleteWeight) {
+                        std::erase_if(modCandidates, [](const auto& c) { return !c.completeWeightPair; });
+                    }
+                    for (auto& c : modCandidates) {
+                        childOutfits.push_back(std::move(c.ref));
+                    }
+                }
             }
         }
         if (childOutfits.empty()) {

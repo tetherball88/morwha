@@ -11,11 +11,14 @@
 #include <RE/B/BSDynamicTriShape.h>
 #include <RE/B/BSFaceGenAnimationData.h>
 #include <RE/B/BSFaceGenBaseMorphExtraData.h>
+#include <RE/B/BSGeometry.h>
+#include <RE/B/BSVisit.h>
 #include <RE/N/NiBooleanExtraData.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 namespace MORWHA::Engine {
 
@@ -44,6 +47,108 @@ namespace MORWHA::Engine {
                 }
             }
             return nullptr;
+        }
+
+        [[nodiscard]] bool IsFinitePoint(const RE::NiPoint3& p) noexcept {
+            return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+        }
+
+        // Third-party horn NIFs (e.g. NK_HornSlider dragon_horns_*.nif) often carry large
+        // non-zero BSTriShape local translations (Y = +1390 / -310) cancelled by opposite
+        // modelBound centers, or tight culling spheres (r = 8..12). Never mutate local.scale
+        // on skinned horn geometries (skinning ignores local.scale while worldBound breaks the
+        // offset cancellation and flings the sphere hundreds of units away), and re-anchor /
+        // widen per-instance modelBound around NPC Head [Head] so close cameras never cull horns.
+        void SanitizeHornGeometryBounds(
+            RE::NiAVObject* root3D,
+            RE::NiAVObject* hornObj,
+            const RE::BSFixedString& nodeName,
+            RE::FormID actorFormId,
+            RE::FormID baseFormId) {
+            if (!root3D || !hornObj) {
+                return;
+            }
+            const auto* headBone = root3D->GetObjectByName("NPC Head [Head]");
+            if (!headBone || !IsFinitePoint(headBone->world.translate)) {
+                return;
+            }
+            const float headScale =
+                (std::isfinite(headBone->world.scale) && headBone->world.scale > 0.05f)
+                    ? headBone->world.scale
+                    : 1.0f;
+            const RE::NiPoint3 desiredWorldCenter{
+                headBone->world.translate.x,
+                headBone->world.translate.y,
+                headBone->world.translate.z + 8.0f * headScale
+            };
+
+            RE::NiUpdateData updateCtx{};
+            hornObj->Update(updateCtx);
+
+            std::size_t repairedCount = 0u;
+            std::size_t recenteredCount = 0u;
+            float maxPrevDist = 0.0f;
+            RE::BSVisit::TraverseScenegraphGeometries(
+                hornObj,
+                [&](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
+                    if (!geom) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    }
+                    const float geomScale = geom->world.scale;
+                    if (!std::isfinite(geomScale) || geomScale <= 1.0e-3f) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    }
+                    const float dist = IsFinitePoint(geom->worldBound.center)
+                                           ? (geom->worldBound.center - desiredWorldCenter).Length()
+                                           : std::numeric_limits<float>::infinity();
+                    const float curRadius = geom->worldBound.radius;
+                    const bool badCenter = !std::isfinite(dist) || dist > 10.0f * headScale;
+                    const bool smallRadius =
+                        !std::isfinite(curRadius) || curRadius < 24.0f * headScale;
+                    if (!badCenter && !smallRadius) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    }
+
+                    auto& mb = geom->GetModelData().modelBound;
+                    if (badCenter) {
+                        const RE::NiPoint3 localCenter = geom->world.Invert() * desiredWorldCenter;
+                        if (IsFinitePoint(localCenter)) {
+                            mb.center = localCenter;
+                            ++recenteredCount;
+                            if (std::isfinite(dist)) {
+                                maxPrevDist = (std::max)(maxPrevDist, dist);
+                            }
+                        }
+                    }
+                    const float targetWorldRadius = std::clamp(
+                        std::isfinite(curRadius) ? curRadius : 0.0f,
+                        28.0f * headScale,
+                        48.0f * headScale);
+                    mb.radius = targetWorldRadius / geomScale;
+                    ++repairedCount;
+                    return RE::BSVisit::BSVisitControl::kContinue;
+                });
+
+            if (repairedCount > 0u) {
+                hornObj->Update(updateCtx);
+                if (recenteredCount > 0u) {
+                    MORWHA_LOG_INFO(
+                        "Mortal3dSyncService: Re-centered displaced horn bound '{}' on actor {:08X} (base {:08X}, geoms={}, recentered={}, prevDist={:.1f})",
+                        nodeName.c_str(),
+                        actorFormId,
+                        baseFormId,
+                        repairedCount,
+                        recenteredCount,
+                        maxPrevDist);
+                } else {
+                    MORWHA_LOG_DEBUG(
+                        "Mortal3dSyncService: Expanded horn culling radius '{}' on actor {:08X} (base {:08X}, geoms={})",
+                        nodeName.c_str(),
+                        actorFormId,
+                        baseFormId,
+                        repairedCount);
+                }
+            }
         }
 
         void ApplyActorEarMorphIfNeeded(
@@ -143,7 +248,7 @@ namespace MORWHA::Engine {
                     (void)headDyn->AddExtraData(marker);
                 }
                 MORWHA_LOG_INFO(
-                    "Mortal3dSyncService: Applied ear morph on '{}' for base {:08X} (verts={}, fod={}, dyn={}, fodCounts=({}/{}))",
+                    "Mortal3dSyncService: Applied head morph deltas on '{}' for base {:08X} (verts={}, fod={}, dyn={}, fodCounts=({}/{}))",
                     headDyn->name.c_str() ? headDyn->name.c_str() : "",
                     npc->GetFormID(),
                     expectedVerts,
@@ -370,6 +475,7 @@ namespace MORWHA::Engine {
                     // Run base hair/skin updates before custom part tinting so
                     // Actor::UpdateSkinColor() (UpdateBodyTint) never clobbers horn or ear tints.
                     root3D->UpdateHairColor(hairColor);
+                    ApplyCompensatedActorHairTint(npc, faceNode, entryOpt->hairColor);
                     actorPtr->UpdateSkinColor();
                     ApplyActorChimeraPartTints(
                         actorPtr.get(),
@@ -401,24 +507,24 @@ namespace MORWHA::Engine {
                             const bool isPromotedHorn = accessoryCatalog.IsRuntimePromotedHornPart(hp);
                             const bool isAnyHorn =
                                 isPromotedHorn || accessoryCatalog.IsCatalogedHornHeadPart(hp);
-                            if (npc->race && IsEffectiveChildRace(npc->race) && isAnyHorn) {
-                                auto scaleHornNode = [&](const RE::BSFixedString& nodeName) {
-                                    constexpr float kJuvenileHornScale = 0.68f;
+                            if (isAnyHorn) {
+                                auto sanitizeHornNode = [&](const RE::BSFixedString& nodeName) {
                                     if (nodeName.empty()) {
                                         return;
                                     }
                                     if (auto* hornObj = faceNode->GetObjectByName(nodeName)) {
-                                        if (std::fabs(hornObj->local.scale - kJuvenileHornScale) > 1.0e-3f) {
-                                            hornObj->local.scale = kJuvenileHornScale;
-                                            RE::NiUpdateData updateCtx{};
-                                            hornObj->Update(updateCtx);
-                                        }
+                                        SanitizeHornGeometryBounds(
+                                            root3D,
+                                            hornObj,
+                                            nodeName,
+                                            actorPtr->GetFormID(),
+                                            npc->GetFormID());
                                     }
                                 };
-                                scaleHornNode(hp->formEditorID);
+                                sanitizeHornNode(hp->formEditorID);
                                 for (const auto* extra : hp->extraParts) {
                                     if (extra) {
-                                        scaleHornNode(extra->formEditorID);
+                                        sanitizeHornNode(extra->formEditorID);
                                     }
                                 }
                             }
