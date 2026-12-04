@@ -3,25 +3,42 @@
 namespace MORWHA::Engine {
 
     State::PluginFormRef MakePluginFormRef(const RE::TESForm* form) {
-        if (!form) {
-            return {};
-        }
-        const auto* file = form->GetFile(0);
-        if (!file) {
+        if (!form || form->IsDynamicForm()) {
             return {};
         }
 
-        const RE::FormID rawId = form->GetFormID();
-        const std::uint32_t localId = file->IsLight()
-                                          ? (rawId & 0x00000FFFu)
-                                          : (rawId & 0x00FFFFFFu);
-        if (localId == 0) {
+        const auto partsOpt = State::DecomposeStaticFormId(form->GetFormID());
+        if (!partsOpt) {
+            return {};
+        }
+
+        // Resolve the owning master from the FormID's compile index rather than form->GetFile(0):
+        // on Skyrim.esm placed ACHR references overridden by an ESP (e.g. 3DNPC.esp), GetFile(0)
+        // can return the overriding ESP instead of Skyrim.esm, breaking TESDataHandler::LookupForm.
+        const RE::TESFile* file = nullptr;
+        if (auto* dataHandler = RE::TESDataHandler::GetSingleton()) {
+            file = partsOpt->isLight
+                       ? dataHandler->LookupLoadedLightModByIndex(partsOpt->pluginIndex)
+                       : dataHandler->LookupLoadedModByIndex(static_cast<std::uint8_t>(partsOpt->pluginIndex));
+        }
+        if (!file) {
+            if (const auto* fallback = form->GetFile(0)) {
+                const bool indexMatches =
+                    partsOpt->isLight
+                        ? (fallback->IsLight() && fallback->GetSmallFileCompileIndex() == partsOpt->pluginIndex)
+                        : (!fallback->IsLight() && fallback->GetCompileIndex() == static_cast<std::uint8_t>(partsOpt->pluginIndex));
+                if (indexMatches) {
+                    file = fallback;
+                }
+            }
+        }
+        if (!file) {
             return {};
         }
 
         return State::PluginFormRef{
             .plugin = std::string(file->GetFilename()),
-            .localId = localId
+            .localId = partsOpt->localId
         };
     }
 

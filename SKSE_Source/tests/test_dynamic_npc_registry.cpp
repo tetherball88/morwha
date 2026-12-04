@@ -295,3 +295,33 @@ MORWHA_TEST(DynamicNpcRegistry, Tier2AccessoryFieldsAndManifestParsing) {
     MORWHA_CHECK(!ParseChimeraAccessoryManifestJson(R"({"schemaVersion":1,"plugin":"","entries":[]})", badManifest, &err));
     MORWHA_CHECK(!ParseChimeraAccessoryManifestJson(R"({"schemaVersion":1,"plugin":"x.esp"})", badManifest, &err));
 }
+
+MORWHA_TEST(DynamicNpcRegistry, DecomposeStaticFormIdMapsOwningCompileIndex) {
+    using MORWHA::State::DecomposeStaticFormId;
+    // Skyrim.esm vanilla ref (e.g. Jenassa 0x000E1BA9 overridden by an ESP still owns index 0x00)
+    const auto skyrimRef = DecomposeStaticFormId(0x000E1BA9u);
+    MORWHA_REQUIRE(skyrimRef.has_value());
+    MORWHA_CHECK(!skyrimRef->isLight);
+    MORWHA_CHECK_EQ(skyrimRef->pluginIndex, std::uint16_t{ 0x00u });
+    MORWHA_CHECK_EQ(skyrimRef->localId, 0x0E1BA9u);
+
+    // Full ESP/ESM plugin form
+    const auto fullModRef = DecomposeStaticFormId(0x1C0E1BA9u);
+    MORWHA_REQUIRE(fullModRef.has_value());
+    MORWHA_CHECK(!fullModRef->isLight);
+    MORWHA_CHECK_EQ(fullModRef->pluginIndex, std::uint16_t{ 0x1Cu });
+    MORWHA_CHECK_EQ(fullModRef->localId, 0x0E1BA9u);
+
+    // Light ESL/ESPFE plugin form (0xFE <12-bit lightIdx> <12-bit localId>)
+    const auto lightModRef = DecomposeStaticFormId(0xFED15801u);
+    MORWHA_REQUIRE(lightModRef.has_value());
+    MORWHA_CHECK(lightModRef->isLight);
+    MORWHA_CHECK_EQ(lightModRef->pluginIndex, std::uint16_t{ 0xD15u });
+    MORWHA_CHECK_EQ(lightModRef->localId, 0x801u);
+
+    // Null, dynamic (0xFFxxxxxx), and zero-local-ID forms are rejected
+    MORWHA_CHECK(!DecomposeStaticFormId(0x00000000u).has_value());
+    MORWHA_CHECK(!DecomposeStaticFormId(0xFF000C7Du).has_value());
+    MORWHA_CHECK(!DecomposeStaticFormId(0x1C000000u).has_value());
+    MORWHA_CHECK(!DecomposeStaticFormId(0xFED15000u).has_value());
+}

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.2-alpha
+
+### Fixed
+- **Overridden Vanilla Form Reference Serialization**: Resolved persisted `PluginFormRef` owning plugins from each static FormID's compile index (`LookupLoadedModByIndex` / `LookupLoadedLightModByIndex`, rejecting dynamic `0xFFxxxxxx` forms) instead of `TESForm::GetFile(0)`. Prevents vanilla `Skyrim.esm` placed `ACHR` references overridden by third-party ESPs (e.g. `3DNPC.esp`) from being recorded under the overriding plugin in `DynamicNPCRegistry.json` and failing `TESDataHandler::LookupForm` on reload or follow-up operations.
+
+---
+
 ## v0.2.1-alpha
 
 ### Added

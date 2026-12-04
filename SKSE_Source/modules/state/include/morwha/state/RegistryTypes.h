@@ -21,6 +21,48 @@ namespace MORWHA::State {
         bool operator==(const PluginFormRef&) const noexcept = default;
     };
 
+    struct StaticFormIdParts {
+        bool isLight{ false };
+        std::uint16_t pluginIndex{ 0 };
+        std::uint32_t localId{ 0 };
+
+        bool operator==(const StaticFormIdParts&) const noexcept = default;
+    };
+
+    /// Decomposes a loaded static Skyrim FormID into its owning plugin slot and local ID
+    /// (the exact inverse of TESDataHandler::LookupForm). Returns std::nullopt for null,
+    /// dynamic (0xFFxxxxxx), or zero-local-ID forms.
+    [[nodiscard]] constexpr std::optional<StaticFormIdParts> DecomposeStaticFormId(
+        std::uint32_t rawFormId) noexcept {
+        if (rawFormId == 0u) {
+            return std::nullopt;
+        }
+        const auto topByte = static_cast<std::uint8_t>((rawFormId >> 24u) & 0xFFu);
+        if (topByte == 0xFFu) {
+            return std::nullopt;
+        }
+        if (topByte == 0xFEu) {
+            const std::uint32_t localId = rawFormId & 0x00000FFFu;
+            if (localId == 0u) {
+                return std::nullopt;
+            }
+            return StaticFormIdParts{
+                .isLight = true,
+                .pluginIndex = static_cast<std::uint16_t>((rawFormId >> 12u) & 0x0FFFu),
+                .localId = localId
+            };
+        }
+        const std::uint32_t localId = rawFormId & 0x00FFFFFFu;
+        if (localId == 0u) {
+            return std::nullopt;
+        }
+        return StaticFormIdParts{
+            .isLight = false,
+            .pluginIndex = static_cast<std::uint16_t>(topByte),
+            .localId = localId
+        };
+    }
+
     // Mirrors RE::TESRace::FaceRelatedData::TintAsset::TintLayer::SkinTone.
     enum class TintSemanticType : std::uint8_t {
         None = 0,
