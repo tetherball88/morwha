@@ -499,18 +499,23 @@ namespace MORWHA::App {
         const auto links = Serialization::ReconcileLinksOnPostLoad();
         auto& syncService = Engine::Mortal3dSyncService::GetSingleton();
         std::size_t queuedCount = 0;
+        std::size_t deferredOffCellCount = 0;
         for (const auto& link : links) {
             auto* actor = RE::TESForm::LookupByID<RE::Actor>(link.actorRefId.raw());
             if (actor && !actor->IsDeleted() && !actor->IsDisabled()) {
-                syncService.QueueActor3dSync(actor);
-                ++queuedCount;
+                if (syncService.QueueActor3dSync(actor)) {
+                    ++queuedCount;
+                } else {
+                    ++deferredOffCellCount;
+                }
             }
         }
         if (!links.empty()) {
             MORWHA_LOG_INFO(
-                "SynthesisCoordinator: PostLoad reconciled {} mortal link(s), queued {} 3D sync(s)",
+                "SynthesisCoordinator: PostLoad reconciled {} mortal link(s), queued {} 3D sync(s) ({} off-cell deferred)",
                 links.size(),
-                queuedCount);
+                queuedCount,
+                deferredOffCellCount);
         }
     }
 

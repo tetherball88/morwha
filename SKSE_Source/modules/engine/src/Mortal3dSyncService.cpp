@@ -53,6 +53,17 @@ namespace MORWHA::Engine {
             return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
         }
 
+        [[nodiscard]] bool IsActorCellAttachedOrLoaded(const RE::Actor* actor) noexcept {
+            if (!actor) {
+                return false;
+            }
+            if (actor->Is3DLoaded()) {
+                return true;
+            }
+            const auto* cell = actor->GetParentCell();
+            return cell != nullptr && cell->IsAttached();
+        }
+
         // Third-party horn NIFs (e.g. NK_HornSlider dragon_horns_*.nif) often carry large
         // non-zero BSTriShape local translations (Y = +1390 / -310) cancelled by opposite
         // modelBound centers, or tight culling spheres (r = 8..12). Never mutate local.scale
@@ -354,13 +365,19 @@ namespace MORWHA::Engine {
         return it->second;
     }
 
-    void Mortal3dSyncService::QueueActor3dSync(RE::Actor* actor) {
-        if (!actor) {
-            return;
+    bool Mortal3dSyncService::QueueActor3dSync(RE::Actor* actor) {
+        if (!actor || actor->IsDeleted() || actor->IsDisabled()) {
+            return false;
         }
         const auto* base = actor->GetActorBase();
         if (!base || !LookupEntry(base->GetFormID()).has_value()) {
-            return;
+            return false;
+        }
+        if (!IsActorCellAttachedOrLoaded(actor)) {
+            MORWHA_LOG_DEBUG(
+                "Mortal3dSyncService: Deferring 3D sync for off-cell actor {:08X} until cell loads",
+                actor->GetFormID());
+            return false;
         }
 
         const RE::FormID actorFormId = actor->GetFormID();
@@ -388,6 +405,20 @@ namespace MORWHA::Engine {
         }
 
         ScheduleMainThreadDrain();
+        return true;
+    }
+
+    void Mortal3dSyncService::CancelActor3dSync(RE::FormID actorFormId) noexcept {
+        if (actorFormId == 0 || !hasPending_.load(std::memory_order_acquire)) {
+            return;
+        }
+        std::lock_guard lock(mutex_);
+        const auto erased = std::erase_if(pendingActors_, [&](const PendingActorSync& entry) {
+            return entry.actorFormId == actorFormId;
+        });
+        if (erased > 0) {
+            hasPending_.store(!pendingActors_.empty(), std::memory_order_release);
+        }
     }
 
     void Mortal3dSyncService::ScheduleMainThreadDrain() noexcept {
@@ -426,6 +457,12 @@ namespace MORWHA::Engine {
                 }
                 const auto actorPtr = item.handle.get();
                 if (!actorPtr || actorPtr->IsDeleted() || actorPtr->IsDisabled()) {
+                    continue;
+                }
+                if (!IsActorCellAttachedOrLoaded(actorPtr.get())) {
+                    MORWHA_LOG_DEBUG(
+                        "Mortal3dSyncService: Dropped pending 3D sync for detached/unloaded actor {:08X} (will re-sync on load)",
+                        item.actorFormId);
                     continue;
                 }
 
@@ -593,13 +630,17 @@ namespace MORWHA::Engine {
     RE::BSEventNotifyControl Mortal3dSyncService::ProcessEvent(
         const RE::TESObjectLoadedEvent* event,
         RE::BSTEventSource<RE::TESObjectLoadedEvent>*) {
-        if (!event || !event->loaded) {
+        if (!event) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        if (!event->loaded) {
+            CancelActor3dSync(event->formID);
             return RE::BSEventNotifyControl::kContinue;
         }
         auto* refr = RE::TESForm::LookupByID<RE::TESObjectREFR>(event->formID);
         auto* actor = refr ? refr->As<RE::Actor>() : nullptr;
         if (actor) {
-            QueueActor3dSync(actor);
+            (void)QueueActor3dSync(actor);
         }
         return RE::BSEventNotifyControl::kContinue;
     }

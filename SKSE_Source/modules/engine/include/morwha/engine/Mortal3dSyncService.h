@@ -54,7 +54,8 @@ namespace MORWHA::Engine {
 
         [[nodiscard]] std::optional<HydratedVisualEntry> LookupEntry(RE::FormID baseNpcFormId) const;
 
-        void QueueActor3dSync(RE::Actor* actor);
+        bool QueueActor3dSync(RE::Actor* actor);
+        void CancelActor3dSync(RE::FormID actorFormId) noexcept;
 
         RE::BSEventNotifyControl ProcessEvent(
             const RE::TESObjectLoadedEvent* event,
