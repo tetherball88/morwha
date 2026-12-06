@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.3-alpha
+
+### Changed
+- **SKSE Runtime & Compatibility**: Rebuilt `MORWHA.dll` against MIT-licensed `FatelessAI/CommonLibVR` with Address Library v5 support (covering Skyrim SE `1.5.97`, AE `1.6.x` / `1.7.x`, and VR).
+
+### Fixed
+- **Off-Cell 3D Sync Stability**: Deferred queued 3D hair, skin, and FaceGen shader syncs for unloaded off-cell dynamic mortals until their cell attaches and canceled pending syncs on actor unload, preventing unnecessary background sync work during save loads and cell transitions.
+
+---
+
 ## v0.2.2-alpha
 
 ### Fixed
