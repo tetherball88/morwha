@@ -130,10 +130,9 @@ namespace MORWHA::Engine {
                 if (auto* player = RE::PlayerCharacter::GetSingleton()) {
                     const RE::BSTArray<RE::TintMask*>* masks = nullptr;
                     if (REL::Module::IsVR()) {
-                        if (const auto* vrData = player->GetVRPlayerRuntimeData()) {
-                            masks = vrData->overlayTintMasks ? vrData->overlayTintMasks
-                                                             : &vrData->tintMasks;
-                        }
+                        const auto& vrData = player->GetVRPlayerRuntimeData();
+                        masks = vrData.overlayTintMasks ? vrData.overlayTintMasks
+                                                        : &vrData.tintMasks;
                     } else {
                         const auto& flatData = player->GetPlayerRuntimeData();
                         masks = flatData.overlayTintMasks ? flatData.overlayTintMasks
@@ -319,10 +318,9 @@ namespace MORWHA::Engine {
                 if (auto* player = RE::PlayerCharacter::GetSingleton()) {
                     const RE::BSTArray<RE::TintMask*>* masks = nullptr;
                     if (REL::Module::IsVR()) {
-                        if (const auto* vrData = player->GetVRPlayerRuntimeData()) {
-                            masks = vrData->overlayTintMasks ? vrData->overlayTintMasks
-                                                             : &vrData->tintMasks;
-                        }
+                        const auto& vrData = player->GetVRPlayerRuntimeData();
+                        masks = vrData.overlayTintMasks ? vrData.overlayTintMasks
+                                                        : &vrData.tintMasks;
                     } else {
                         const auto& flatData = player->GetPlayerRuntimeData();
                         masks = flatData.overlayTintMasks ? flatData.overlayTintMasks

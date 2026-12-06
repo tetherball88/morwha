@@ -18,7 +18,6 @@
 #include "morwha/state/DynamicNpcRegistry.h"
 #include "morwha/state/MorwhaIniConfig.h"
 
-#include <RE/B/BSFaceGenBaseMorphExtraData.h>
 #include <RE/B/BSLightingShaderMaterialBase.h>
 #include <RE/B/BSLightingShaderMaterialEnvmap.h>
 #include <RE/B/BSLightingShaderMaterialEye.h>
@@ -720,15 +719,25 @@ namespace MORWHA::Engine {
                             }
                         }
 
+                        const auto isFaceGenBaseMorphData = [](const RE::NiExtraData* ed) noexcept {
+                            if (!ed) {
+                                return false;
+                            }
+                            for (const auto* rtti = ed->GetRTTI(); rtti != nullptr; rtti = rtti->GetBaseRTTI()) {
+                                if (const char* name = rtti->GetName();
+                                    name && std::strcmp(name, "BSFaceGenBaseMorphExtraData") == 0) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        };
                         const bool hasFodExtra = [&]() noexcept {
-                            if (auto* ed = geom->GetExtraData("FOD");
-                                ed && netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(ed) != nullptr) {
+                            if (isFaceGenBaseMorphData(geom->GetExtraData("FOD"))) {
                                 return true;
                             }
                             const std::uint16_t count = geom->GetExtraDataSize();
                             for (std::uint16_t i = 0u; i < count; ++i) {
-                                if (auto* ed = geom->GetExtraDataAt(i);
-                                    ed && netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(ed) != nullptr) {
+                                if (isFaceGenBaseMorphData(geom->GetExtraDataAt(i))) {
                                     return true;
                                 }
                             }

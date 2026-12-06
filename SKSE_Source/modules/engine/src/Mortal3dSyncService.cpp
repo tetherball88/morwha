@@ -10,14 +10,15 @@
 
 #include <RE/B/BSDynamicTriShape.h>
 #include <RE/B/BSFaceGenAnimationData.h>
-#include <RE/B/BSFaceGenBaseMorphExtraData.h>
 #include <RE/B/BSGeometry.h>
 #include <RE/B/BSVisit.h>
 #include <RE/N/NiBooleanExtraData.h>
+#include <RE/N/NiExtraData.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace MORWHA::Engine {
@@ -27,21 +28,42 @@ namespace MORWHA::Engine {
         constexpr std::int64_t kPollIntervalMs = 100;
         constexpr const char* kEarMorphMarkerKey = "MORWHA_EarMorph";
 
-        [[nodiscard]] RE::BSFaceGenBaseMorphExtraData* FindFaceGenBaseMorphData(
+        struct FaceGenBaseMorphExtraData : RE::NiExtraData {
+            RE::NiPoint3* vertexData;        // 18 - allocated using modelVertexCount, not vertexCount
+            std::uint32_t modelVertexCount;  // 20
+            std::uint32_t vertexCount;       // 24
+        };
+        static_assert(sizeof(FaceGenBaseMorphExtraData) == 0x28);
+
+        [[nodiscard]] FaceGenBaseMorphExtraData* CastFaceGenBaseMorphData(
+            RE::NiExtraData* ed) noexcept {
+            if (!ed) {
+                return nullptr;
+            }
+            for (const auto* rtti = ed->GetRTTI(); rtti != nullptr; rtti = rtti->GetBaseRTTI()) {
+                if (const char* name = rtti->GetName();
+                    name && std::strcmp(name, "BSFaceGenBaseMorphExtraData") == 0) {
+                    return static_cast<FaceGenBaseMorphExtraData*>(ed);
+                }
+            }
+            return nullptr;
+        }
+
+        [[nodiscard]] FaceGenBaseMorphExtraData* FindFaceGenBaseMorphData(
             const RE::NiAVObject* obj) noexcept {
             if (!obj) {
                 return nullptr;
             }
             // Creation Engine stores BSFaceGenBaseMorphExtraData under key "FOD" (FaceGen Original Data).
             if (auto* byName = obj->GetExtraData("FOD")) {
-                if (auto* typed = netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(byName)) {
+                if (auto* typed = CastFaceGenBaseMorphData(byName)) {
                     return typed;
                 }
             }
             const std::uint16_t count = obj->GetExtraDataSize();
             for (std::uint16_t i = 0u; i < count; ++i) {
                 if (auto* ed = obj->GetExtraDataAt(i)) {
-                    if (auto* typed = netimmerse_cast<RE::BSFaceGenBaseMorphExtraData*>(ed)) {
+                    if (auto* typed = CastFaceGenBaseMorphData(ed)) {
                         return typed;
                     }
                 }
