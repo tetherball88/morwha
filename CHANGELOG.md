@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.0.0
+
+First stable release of **M.O.R.W.H.A — Mortals On-Demand: Runtime World-Spawning, Heads & Appearance**, graduating the `v0.1.x`–`v0.2.x` alpha series into a complete, freeze-free ESP-less runtime NPC synthesis framework for Skyrim SE, AE, and VR.
+
+### Highlights (v1.0.0 Stable Release)
+- **ESP-Less Runtime NPC & FaceGen Synthesis**: Generates visually unique, persistent `RE::TESNPC` records and in-memory FaceGen heads at runtime across `Vanilla` and `High Poly Head` topologies—zero static dummy `ActorBase` pools, zero prebaked head `.nif`/`.dds` exports, and zero `.esp` plugin slots (backed by commit-on-save `DPF.esp` staging, `DynamicNPCRegistry.json`, `'MRWH'` co-save bindings, and automatic cross-save garbage collection).
+- **Procedural, Relative & Two-Parent Heredity**: Supports zero-donor procedural mortals, one-donor relatives, and two-donor offspring with skin/hair/iris inheritance, diffuse-compensated hair tinting, `Man × Mer` pointed-ear morphs, age-graded complexions (`YoungAdult`, `Mature`, `MiddleAged`, `Elder`), tiered Oklab skin-harmonized adult female makeup (`[Makeup]` INI & live console controls), and targeted in-place partial rerolls (`mspawn reroll <parts...>`).
+- **Young Children & Young-to-Adult Maturation (`mkid` & `mkid grow`)**: Full runtime synthesis of mortal young children (`AgeBracket::Child`) across **Vanilla**, **Simple + TK Children**, and **RS Children Overhaul** (plus optional *Kidmer*, *BeastHHBB*, and *RS Elven and Beast Children* packs and playable-child overhauls), with `The New Gentleman` child-safety guards, automatic loose-VFS `"TailBone01"`–`"TailBone05"` child skeleton splicing, and young-to-adult maturation (`GrowUpMortal` / `MORWHA_GrowUpMortal`) for both MORWHA and external children.
+- **2-Tier Beast & Beast-Cross Chimeras**: Automatic `Tier 2 -> Tier 1` cascading across `Humanoid/Mer × {Khajiit, Argonian}` and `Khajiit × Argonian` lineages with 4-map `.mrst` hybrid fur/scale skins (using **Hybrid Skin Stencils `v1.1.0`** — `90` stencils covering adult & child body/head meshes), vertical-slit beast eyes, sharp teeth, beast tails, cat ears, and reptilian/draconic horns.
+- **Modder API, Diagnostics & Cross-Runtime Support**: Zero-link C ABI (`MORWHA_PublicAPI.h` v1), native Papyrus & JSON bindings (`MORWHA.psc`), ESP-less runtime `MORWHA_*` heritage/lore keywords, one-command `mspawn diag` debug zip bundles, and MIT-licensed `FatelessAI/CommonLibVR` + Address Library v5 support (Skyrim SE `1.5.97`, AE `1.6.x` / `1.7.x`, and VR).
+
+### Added
+- **Async Spawn & Maturation Pipeline (Zero Spawn Freezes)**: Offloaded heavy `.tri`/`.nif`/`.dds` asset loading and facial projection warmup onto a background worker (`BackgroundPrewarmService` & `AsyncSpawnCoordinator`), making `mspawn` / `mkid` console spawns (including 6-actor race-pair batches) and all `MORWHA.psc` Papyrus spawn/grow-up functions (`SpawnTestMortal`, `SpawnRelativeMortal`, `SpawnOffspringMortal`, `SpawnMortalJson`, `GrowUpMortal`, `GrowUpMortalJson`) non-blocking so gameplay no longer hitches or freezes during runtime synthesis.
+- **Background Startup Prewarm & Persistent Eye-Iris Disk Cache (`EyeIrisCache.bin`)**: Asynchronously prewarms eye-iris color samples, complexion metadata, and race morph bases after `kDataLoaded` without extending boot or save-load times, persisting content-fingerprinted iris samples to `Data/SKSE/Plugins/MORWHA/EyeIrisCache.bin` (with automatic invalidation when eye textures change).
+- **Single-Stream DDS Reader**: Added streaming partial DDS mip decoding (`VfsAssetReader`) to read only the required mip slice instead of buffering entire eye/skin textures on cold scans.
+
+### Improved
+- **Dedicated TK / Simple Children & RS Children Juvenile Synthesis Pipelines**: Separated `.tri`-detected `VanillaMorphable` child rigs (Vanilla, Simple Children, TK Children) from `AdultDerived` child rigs (RS Children Overhaul) into independent synthesis paths so tuning TK / Simple Children never alters RS Children morphs. Harvests per-`(race, sex)` child-native `NAM9`/`NAMA` face anchors from installed child NPCs (`SimpleChildren.esp`, `FacegenForKids.esp`, `Skyrim.esm`, etc.) and pairs them with dedicated juvenile morph transfer, natural chin/eye-depth/brow ranges, and expanded face/eye headpart variety—significantly boosting sibling facial diversity and natural boy/girl structure on TK / Simple Children.
+
+---
+
 ## v0.2.3-alpha
 
 ### Changed

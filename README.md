@@ -2,7 +2,7 @@
 
 ![M.O.R.W.H.A Showcase](docs/images/hero_banner.png)
 
-**M.O.R.W.H.A** is an ESP-less C++23 SKSE64 framework for Skyrim Special Edition / Anniversary Edition that synthesizes visually unique, persistent `RE::TESNPC` records and in-memory FaceGen heads at runtime — without static dummy `ActorBase` pools or prebaked head `.nif` / `.dds` exports.
+**M.O.R.W.H.A** is an ESP-less C++23 SKSE64 framework for Skyrim Special Edition / Anniversary Edition / VR that synthesizes visually unique, persistent `RE::TESNPC` records and in-memory FaceGen heads at runtime — without static dummy `ActorBase` pools or prebaked head `.nif` / `.dds` exports.
 
 ---
 
@@ -21,7 +21,7 @@
 ## Requirements
 
 ### 1. Core Hard Requirements
-- **[Skyrim Script Extender (SKSE64)](https://www.nexusmods.com/skyrimspecialedition/mods/30379)** *(SE 1.5.97 or AE 1.6.x)*
+- **[Skyrim Script Extender (SKSE64)](https://www.nexusmods.com/skyrimspecialedition/mods/30379)** *(SE 1.5.97, AE 1.6.x / 1.7.x, or VR)*
 - **[Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444)**
 - **[Dynamic Persistent Forms REthinked - DPF RE](https://www.nexusmods.com/skyrimspecialedition/mods/183427)** (`DPF.dll` + `DPF.esp` — **`DPF.esp` must remain uncompacted and non-ESL**)
 - **[Face Discoloration Fix](https://www.nexusmods.com/skyrimspecialedition/mods/42441)** (`FaceGenFixes.dll` — prevents dark/grey runtime heads)
@@ -55,7 +55,7 @@ M.O.R.W.H.A is split into two archives so routine framework updates stay ~1 MB w
    - No FOMOD options are required: M.O.R.W.H.A automatically detects your active female (`CBBE`/`3BA`/`TBD`, `BHUNP`/`UNP`, `Vanilla`, `UBE 2.0`) and male (`HIMBO`/`TNG`/`SOS`, `Vanilla`) body meshes from VFS at startup.
    - **Updating later**: When updating M.O.R.W.H.A to a newer version, you only need to update the small Core mod — leave `M.O.R.W.H.A - Hybrid Skin Stencils` installed as-is.
 4. **MO2 `Overwrite` / Runtime Output Tip**:
-   - At runtime, M.O.R.W.H.A writes `MORWHA.ini`, `DynamicNPCRegistry.json`, `GeneratedSkinCache.json`, and cached `Textures/Actors/Character/MORWHA/Generated/*.dds` maps into MO2's `Overwrite` folder (or a dedicated empty mod if you redirect MO2 outputs). **Keep `DynamicNPCRegistry.json` alongside `DPF_Cache.bin`** across updates so existing spawned NPCs retain their saved appearances.
+   - At runtime, M.O.R.W.H.A writes `MORWHA.ini`, `DynamicNPCRegistry.json`, `GeneratedSkinCache.json`, `EyeIrisCache.bin`, and cached `Textures/Actors/Character/MORWHA/Generated/*.dds` maps into MO2's `Overwrite` folder (or a dedicated empty mod if you redirect MO2 outputs). **Keep `DynamicNPCRegistry.json` alongside `DPF_Cache.bin`** across updates so existing spawned NPCs retain their saved appearances.
    - To verify your installation in-game, open the console (`~`) and run `mspawn status`.
 
 ---
