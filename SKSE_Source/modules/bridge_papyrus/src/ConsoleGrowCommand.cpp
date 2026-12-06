@@ -251,7 +251,7 @@ namespace MORWHA::Bridge::Papyrus {
         req.displayName = std::move(nameOverride);
         req.slotKeyPrefix = "grown_mortal";
 
-        (void)App::SynthesisCoordinator::GetSingleton().GrowUpMortal(req);
+        (void)App::SynthesisCoordinator::GetSingleton().GrowUpMortalAsync(req, nullptr);
     }
 
 }  // namespace MORWHA::Bridge::Papyrus

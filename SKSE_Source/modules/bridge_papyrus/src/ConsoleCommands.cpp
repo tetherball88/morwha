@@ -763,7 +763,13 @@ namespace MORWHA::Bridge::Papyrus {
                 }
 
                 RE::Actor* worldTarget = ResolveCrosshairOrConsoleActor(a_thisObj);
-                RE::Actor* spawned = nullptr;
+                bool dispatched = false;
+                auto onConsoleSpawnComplete = [](App::MortalSpawnOutcome outcome) {
+                    if (!outcome.actor) {
+                        PrintConsoleLine(
+                            "MORWHA: Spawn failed; inspect Documents/My Games/Skyrim Special Edition/SKSE/MORWHA.log.");
+                    }
+                };
 
                 if (isRelativeCmd) {
                     RE::Actor* donorA = (parsedActorCount >= 1)
@@ -781,7 +787,8 @@ namespace MORWHA::Bridge::Papyrus {
                     req.ageBracket = ageBracket;
                     req.displayName = std::move(name);
                     req.slotKeyPrefix = "relative_mortal";
-                    spawned = App::SynthesisCoordinator::GetSingleton().SpawnMortal(req).actor;
+                    dispatched = App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                        req, onConsoleSpawnComplete);
                 } else {
                     RE::Actor* parentA = nullptr;
                     RE::Actor* parentB = nullptr;
@@ -820,10 +827,11 @@ namespace MORWHA::Bridge::Papyrus {
                     req.ageBracket = ageBracket;
                     req.displayName = std::move(name);
                     req.slotKeyPrefix = "offspring_mortal";
-                    spawned = App::SynthesisCoordinator::GetSingleton().SpawnMortal(req).actor;
+                    dispatched = App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                        req, onConsoleSpawnComplete);
                 }
 
-                if (!spawned) {
+                if (!dispatched) {
                     PrintConsoleLine(
                         "MORWHA: Spawn failed; inspect Documents/My Games/Skyrim Special Edition/SKSE/MORWHA.log.");
                 }
@@ -892,8 +900,15 @@ namespace MORWHA::Bridge::Papyrus {
             req.ageBracket = ageBracket;
             req.displayName = std::move(name);
             req.slotKeyPrefix = "test_mortal";
-            auto* spawned = App::SynthesisCoordinator::GetSingleton().SpawnMortal(req).actor;
-            if (!spawned) {
+            const bool dispatched = App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                req,
+                [](App::MortalSpawnOutcome outcome) {
+                    if (!outcome.actor) {
+                        PrintConsoleLine(
+                            "MORWHA: Spawn failed; inspect Documents/My Games/Skyrim Special Edition/SKSE/MORWHA.log.");
+                    }
+                });
+            if (!dispatched) {
                 PrintConsoleLine(
                     "MORWHA: Spawn failed; inspect Documents/My Games/Skyrim Special Edition/SKSE/MORWHA.log.");
             }

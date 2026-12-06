@@ -2143,4 +2143,25 @@ namespace MORWHA::Engine {
         return (formId << 1u) | static_cast<std::uint64_t>(sex);
     }
 
+    void HeadPartPoolIndexer::ForEachIndexedPool(
+        const std::function<void(
+            const RE::TESRace* race,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology,
+            const RaceSexHeadPartPool& pool)>& visitor) const {
+        if (!built_ || !visitor) {
+            return;
+        }
+        for (const auto& [key, dual] : pools_) {
+            if (!dual.race) {
+                continue;
+            }
+            const auto sex = ((key & 1ull) == static_cast<std::uint64_t>(Foundation::Sex::Female))
+                                 ? Foundation::Sex::Female
+                                 : Foundation::Sex::Male;
+            visitor(dual.race, sex, Foundation::TopologyPool::Vanilla, dual.vanilla);
+            visitor(dual.race, sex, Foundation::TopologyPool::HighPolyHead, dual.highPolyHead);
+        }
+    }
+
 }  // namespace MORWHA::Engine

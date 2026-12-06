@@ -6,6 +6,10 @@
 
 #include <RE/T/TESRace.h>
 
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace RE {
     class BGSTextureSet;
     class BGSVoiceType;
@@ -49,5 +53,17 @@ namespace MORWHA::Engine {
     void SyncNpcAgeCompatibilityKeywords(
         RE::TESNPC* targetNpc,
         const State::DynamicNpcSpec& spec);
+
+    /// Returns true iff rawTexPath is already present in the in-memory complexion cache.
+    [[nodiscard]] bool IsComplexionTextureCached(std::string_view rawTexPath);
+
+    /// Thread-safe background warmup: decodes and caches rawTexPath (detail or normal DDS) if absent.
+    void WarmComplexionTexture(std::string_view rawTexPath);
+
+    /// Main-thread snapshot: collects any uncached face-detail / face-normal DDS paths used by
+    /// ResolveComplexionForAgeAndRace for (targetRace, targetSex). Zero VFS I/O.
+    [[nodiscard]] std::vector<std::string> CollectColdComplexionTexturePaths(
+        RE::TESRace* targetRace,
+        Foundation::Sex targetSex);
 
 }  // namespace MORWHA::Engine

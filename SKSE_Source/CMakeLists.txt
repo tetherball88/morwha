@@ -67,6 +67,7 @@ add_library(morwha_state STATIC
     modules/state/src/JsonDom.cpp
     modules/state/src/FaceAnchorPreset.cpp
     modules/state/src/DiagnosticZipWriter.cpp
+    modules/state/src/EyeIrisCache.cpp
     modules/state/src/RerollPartMask.cpp
 )
 target_compile_features(morwha_state PUBLIC cxx_std_23)
@@ -124,6 +125,7 @@ target_precompile_headers(morwha_pch_engine PRIVATE
 add_library(morwha_engine OBJECT
     modules/engine/src/AdultMaturationBuilder.cpp
     modules/engine/src/AgeProfileResolver.cpp
+    modules/engine/src/BackgroundPrewarmService.cpp
     modules/engine/src/BeastTintSynthesizer.cpp
     modules/engine/src/ChildHeadPartCompatSupport.cpp
     modules/engine/src/ChildRaceCatalog.cpp
@@ -169,6 +171,7 @@ target_link_libraries(morwha_engine
 target_precompile_headers(morwha_engine REUSE_FROM morwha_pch_engine)
 
 add_library(morwha_app OBJECT
+    modules/app/src/AsyncSpawnCoordinator.cpp
     modules/app/src/MortalOverridesApplier.cpp
     modules/app/src/SynthesisCoordinator.cpp
     modules/app/src/SynthesisRegistryMaintenance.cpp
@@ -290,6 +293,7 @@ if(MORWHA_BUILD_TESTS)
         tests/test_state_parsers.cpp
         tests/test_archetype_and_request_json.cpp
         tests/test_diagnostic_zip_writer.cpp
+        tests/test_eye_iris_cache.cpp
         tests/test_reroll_part_mask.cpp
     )
     target_compile_features(morwha_tests PRIVATE cxx_std_23)

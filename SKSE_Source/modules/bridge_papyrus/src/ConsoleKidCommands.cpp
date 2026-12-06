@@ -334,7 +334,7 @@ namespace MORWHA::Bridge::Papyrus {
                     req.ageBracket = Foundation::AgeBracket::Child;
                     req.displayName = name.empty() ? "Relative Child" : std::move(name);
                     req.slotKeyPrefix = "child_relative";
-                    (void)App::SynthesisCoordinator::GetSingleton().SpawnMortal(req);
+                    (void)App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(req, nullptr);
                     return true;
                 }
 
@@ -373,7 +373,7 @@ namespace MORWHA::Bridge::Papyrus {
                 req.ageBracket = Foundation::AgeBracket::Child;
                 req.displayName = name.empty() ? "Offspring Child" : std::move(name);
                 req.slotKeyPrefix = "child_offspring";
-                (void)App::SynthesisCoordinator::GetSingleton().SpawnMortal(req);
+                (void)App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(req, nullptr);
                 return true;
             }
 
@@ -427,7 +427,7 @@ namespace MORWHA::Bridge::Papyrus {
             req.ageBracket = Foundation::AgeBracket::Child;
             req.displayName = name.empty() ? "Child Mortal" : std::move(name);
             req.slotKeyPrefix = "child_mortal";
-            (void)App::SynthesisCoordinator::GetSingleton().SpawnMortal(req);
+            (void)App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(req, nullptr);
             return true;
         }
 

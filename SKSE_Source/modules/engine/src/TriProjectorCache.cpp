@@ -11,12 +11,21 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <span>
+#include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 namespace MORWHA::Engine {
+
+    static_assert(
+        sizeof(Core::EyeSample) == State::kEyeIrisSampleByteSize &&
+            std::is_trivially_copyable_v<Core::EyeSample>,
+        "Core::EyeSample must stay a 48-byte trivially-copyable POD for EyeIrisCache");
 
     namespace {
 
@@ -26,6 +35,36 @@ namespace MORWHA::Engine {
                 ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             }
             return out;
+        }
+
+        [[nodiscard]] std::string MakeRaceSexCacheKey(
+            std::uint32_t raceFormId,
+            Foundation::Sex sex) {
+            return std::format("{:08X}_{}", raceFormId, static_cast<unsigned>(sex));
+        }
+
+        [[nodiscard]] std::string MakeRaceSexTopoCacheKey(
+            std::uint32_t raceFormId,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology) {
+            return std::format(
+                "{:08X}_{}_{}",
+                raceFormId,
+                static_cast<unsigned>(sex),
+                static_cast<unsigned>(topology));
+        }
+
+        [[nodiscard]] std::string MakeDonorBaselineCacheKey(
+            std::string_view targetKey,
+            std::uint32_t donorRaceFormId,
+            Foundation::Sex donorSex,
+            Foundation::TopologyPool donorTopology) {
+            return std::format(
+                "{}|{:08X}_{}_{}",
+                targetKey,
+                donorRaceFormId,
+                static_cast<unsigned>(donorSex),
+                static_cast<unsigned>(donorTopology));
         }
 
         [[nodiscard]] bool IsDynamicDpfNpc(const RE::TESNPC* npc) noexcept {
@@ -79,11 +118,323 @@ namespace MORWHA::Engine {
     }  // namespace
 
     TriProjectorCache& TriProjectorCache::GetSingleton() noexcept {
-        static TriProjectorCache instance;
-        return instance;
+        // Immortal singleton so detached background workers can never hit static-destructor teardown races.
+        static auto* instance = new TriProjectorCache();
+        return *instance;
     }
 
-    TriProjectorCache::EyeNifMetadata TriProjectorCache::GetOrParseEyeNifMetadataLocked(
+    std::size_t TriProjectorCache::LoadEyeIrisDiskCache(const std::filesystem::path& filePath) {
+        {
+            std::lock_guard lock(mutex_);
+            if (irisDiskCacheLoaded_) {
+                return irisDiskCache_.size();
+            }
+        }
+
+        auto loaded = State::LoadEyeIrisCacheSafe(filePath);
+        if (!loaded.ok) {
+            MORWHA_LOG_WARN(
+                "TriProjectorCache: Ignoring corrupt/incompatible EyeIrisCache '{}' ({}); rebuilding in background",
+                filePath.string(),
+                loaded.error);
+        }
+
+        std::lock_guard lock(mutex_);
+        if (!irisDiskCacheLoaded_) {
+            irisDiskCacheLoaded_ = true;
+            if (loaded.ok && !loaded.entries.empty()) {
+                for (auto& [k, v] : loaded.entries) {
+                    irisDiskCache_.try_emplace(std::move(k), v);
+                }
+            }
+        }
+        return irisDiskCache_.size();
+    }
+
+    bool TriProjectorCache::SaveEyeIrisDiskCacheIfDirty(const std::filesystem::path& filePath) {
+        std::unordered_map<std::string, State::EyeIrisCacheEntry> snapshot;
+        {
+            std::lock_guard lock(mutex_);
+            if (!irisDiskCacheDirty_ || irisDiskCache_.empty()) {
+                return false;
+            }
+            snapshot = irisDiskCache_;
+            irisDiskCacheDirty_ = false;
+        }
+
+        std::string err;
+        if (!State::SaveEyeIrisCacheAtomic(filePath, snapshot, &err)) {
+            MORWHA_LOG_WARN(
+                "TriProjectorCache: Failed saving EyeIrisCache '{}' ({})",
+                filePath.string(),
+                err);
+            std::lock_guard lock(mutex_);
+            irisDiskCacheDirty_ = true;
+            return false;
+        }
+        MORWHA_LOG_DEBUG(
+            "TriProjectorCache: Saved {} eye iris entries to '{}'",
+            snapshot.size(),
+            filePath.string());
+        return true;
+    }
+
+    EyePartWarmDesc TriProjectorCache::SnapshotEyePartWarmDesc(const RE::BGSHeadPart* eyePart) {
+        EyePartWarmDesc out{};
+        if (!eyePart) {
+            return out;
+        }
+        out.partFormId = eyePart->GetFormID();
+        if (eyePart->model.c_str() && eyePart->model.c_str()[0] != '\0') {
+            out.modelVfsPath = BuildMeshVfsPath(eyePart->model.c_str());
+        }
+        if (eyePart->textureSet != nullptr) {
+            const char* p =
+                eyePart->textureSet->textures[RE::BSTextureSet::Texture::kDiffuse].textureName.c_str();
+            if (p && p[0] != '\0') {
+                out.diffuseTexPath = BuildTextureVfsPath(p);
+            }
+        }
+        return out;
+    }
+
+    RaceBasisWarmDesc TriProjectorCache::SnapshotRaceBasisWarmDesc(
+        RE::TESRace* race,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology,
+        bool includeAnchorPool) {
+        RaceBasisWarmDesc desc{};
+        if (!race) {
+            return desc;
+        }
+
+        const auto& poolIndexer = HeadPartPoolIndexer::GetSingleton();
+        const auto* pool = poolIndexer.GetPool(race, sex, topology);
+        if ((!pool || !pool->primaryFace) && topology == Foundation::TopologyPool::HighPolyHead) {
+            pool = poolIndexer.GetPool(race, sex, Foundation::TopologyPool::Vanilla);
+        }
+        if (!pool || !pool->primaryFace) {
+            return desc;
+        }
+
+        const RE::BGSHeadPart* facePart = pool->primaryFace;
+        const char* rawChargen =
+            facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+        desc.chargenPath = BuildMeshVfsPath(rawChargen ? rawChargen : "");
+        if (desc.chargenPath.empty()) {
+            return {};
+        }
+
+        desc.raceFormId = race->GetFormID();
+        desc.sex = sex;
+        desc.topology = topology;
+        desc.primaryEdid = race->GetFormEditorID() ? race->GetFormEditorID() : "";
+        desc.fallbackEdid =
+            (race->morphRace && race->morphRace->GetFormEditorID())
+                ? race->morphRace->GetFormEditorID()
+                : "";
+        desc.facePartEdid = facePart->GetFormEditorID() ? facePart->GetFormEditorID() : "";
+        desc.headModelPath =
+            BuildMeshVfsPath(facePart->model.c_str() ? facePart->model.c_str() : "");
+
+        const char* rawRace =
+            facePart->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
+        desc.racePath = BuildMeshVfsPath(rawRace ? rawRace : "");
+
+        const char* rawDefault =
+            facePart->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
+        desc.defaultPath = BuildMeshVfsPath(rawDefault ? rawDefault : "");
+
+        // Deduplicated eye candidates (preserving Vanilla -> HighPolyHead search order).
+        std::unordered_set<std::string> seenEyeTuples;
+        std::unordered_set<std::string> seenRestEyeModels;
+        for (const auto topo : { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
+            const auto* eyePool = poolIndexer.GetPool(race, sex, topo);
+            if (!eyePool || eyePool->eyes.empty()) {
+                continue;
+            }
+            for (const auto* eyeHp : eyePool->eyes) {
+                if (!eyeHp) {
+                    continue;
+                }
+                const std::string modelPath =
+                    BuildMeshVfsPath(eyeHp->model.c_str() ? eyeHp->model.c_str() : "");
+                if (!modelPath.empty()) {
+                    const std::string lowerModel = ToAsciiLower(modelPath);
+                    if (seenRestEyeModels.insert(lowerModel).second) {
+                        desc.restEyeModelPaths.push_back(modelPath);
+                    }
+                }
+                const char* rawEyeTri =
+                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+                const std::string candChargen = BuildMeshVfsPath(rawEyeTri ? rawEyeTri : "");
+                if (candChargen.empty()) {
+                    continue;
+                }
+                const char* rawEyeRace =
+                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
+                const char* rawEyeDefault =
+                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
+                const std::string candRace = BuildMeshVfsPath(rawEyeRace ? rawEyeRace : "");
+                const std::string candDefault = BuildMeshVfsPath(rawEyeDefault ? rawEyeDefault : "");
+                const std::string dedupKey = std::format(
+                    "{}|{}|{}|{}",
+                    ToAsciiLower(candChargen),
+                    ToAsciiLower(candRace),
+                    ToAsciiLower(candDefault),
+                    ToAsciiLower(modelPath));
+                if (seenEyeTuples.insert(dedupKey).second) {
+                    desc.eyeCandidates.push_back(RaceBasisWarmDesc::EyeTriCandidate{
+                        .chargenPath = candChargen,
+                        .racePath = candRace,
+                        .defaultPath = candDefault,
+                        .modelPath = modelPath
+                    });
+                }
+            }
+        }
+
+        // Deduplicated mouth candidates (preserving face topology order + race kMisc fallback).
+        const bool faceIsHph =
+            HeadPartPoolIndexer::ContainsCaseInsensitive(desc.chargenPath, "high poly head") ||
+            HeadPartPoolIndexer::ContainsCaseInsensitive(desc.chargenPath, "kl\\");
+        const std::array<Foundation::TopologyPool, 2> mouthTopoOrder =
+            faceIsHph
+                ? std::array<Foundation::TopologyPool, 2>{
+                      Foundation::TopologyPool::HighPolyHead,
+                      Foundation::TopologyPool::Vanilla }
+                : std::array<Foundation::TopologyPool, 2>{
+                      Foundation::TopologyPool::Vanilla,
+                      Foundation::TopologyPool::HighPolyHead };
+        std::unordered_set<std::string> seenMouthTuples;
+        auto pushMouthPart = [&](const RE::BGSHeadPart* mouthHp) {
+            if (!mouthHp) {
+                return;
+            }
+            const char* rawMouthTri =
+                mouthHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+            const std::string candChargen = BuildMeshVfsPath(rawMouthTri ? rawMouthTri : "");
+            if (candChargen.empty()) {
+                return;
+            }
+            const char* rawMouthRace =
+                mouthHp->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
+            const char* rawMouthDefault =
+                mouthHp->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
+            const std::string candRace = BuildMeshVfsPath(rawMouthRace ? rawMouthRace : "");
+            const std::string candDefault = BuildMeshVfsPath(rawMouthDefault ? rawMouthDefault : "");
+            const std::string dedupKey = std::format(
+                "{}|{}|{}",
+                ToAsciiLower(candChargen),
+                ToAsciiLower(candRace),
+                ToAsciiLower(candDefault));
+            if (seenMouthTuples.insert(dedupKey).second) {
+                desc.mouthCandidates.push_back(RaceBasisWarmDesc::MouthTriCandidate{
+                    .chargenPath = candChargen,
+                    .racePath = candRace,
+                    .defaultPath = candDefault
+                });
+            }
+        };
+        for (const auto topo : mouthTopoOrder) {
+            const auto* mouthPool = poolIndexer.GetPool(race, sex, topo);
+            if (!mouthPool) {
+                continue;
+            }
+            pushMouthPart(mouthPool->primaryMouth);
+            for (const auto* candMouth : mouthPool->mouths) {
+                pushMouthPart(candMouth);
+            }
+        }
+        {
+            const RE::SEX reSex =
+                (sex == Foundation::Sex::Female) ? RE::SEX::kFemale : RE::SEX::kMale;
+            pushMouthPart(
+                race->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kMisc, reSex));
+        }
+
+        if (includeAnchorPool) {
+            desc.buildTargetContext = true;
+            desc.anchorPool = FaceAnchorCatalog::GetSingleton().GatherMorphPoolForRace(race, sex);
+        }
+        return desc;
+    }
+
+    DonorNifWarmDesc TriProjectorCache::SnapshotDonorNifWarmDesc(RE::TESNPC* rootFaceNpc) {
+        DonorNifWarmDesc out{};
+        if (!rootFaceNpc || IsDynamicDpfNpc(rootFaceNpc)) {
+            return out;
+        }
+        out.rootNpcFormId = rootFaceNpc->GetFormID();
+        out.faceGeomPath = BuildNpcFaceGeomVfsPath(rootFaceNpc);
+        RE::BGSHeadPart* faceHp =
+            rootFaceNpc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+        if (!faceHp) {
+            faceHp = rootFaceNpc->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+        }
+        if (faceHp && faceHp->GetFormEditorID()) {
+            out.prefFacePartEdid = faceHp->GetFormEditorID();
+        }
+        return out;
+    }
+
+    bool TriProjectorCache::IsEyeHeadPartCached(std::uint32_t partFormId) const {
+        if (partFormId == 0u) {
+            return true;
+        }
+        std::lock_guard lock(mutex_);
+        return headPartIrisCache_.contains(partFormId);
+    }
+
+    bool TriProjectorCache::IsCanonicalTriAssetCached(
+        std::uint32_t raceFormId,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology) const {
+        if (raceFormId == 0u) {
+            return true;
+        }
+        const std::string key = MakeRaceSexTopoCacheKey(raceFormId, sex, topology);
+        std::lock_guard lock(mutex_);
+        return canonicalAssetCache_.contains(key);
+    }
+
+    bool TriProjectorCache::IsTargetContextCached(
+        std::uint32_t raceFormId,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology) const {
+        if (raceFormId == 0u) {
+            return true;
+        }
+        const std::string key = MakeRaceSexTopoCacheKey(raceFormId, sex, topology);
+        std::lock_guard lock(mutex_);
+        return targetContextCache_.contains(key);
+    }
+
+    bool TriProjectorCache::IsDonorBaselineCached(
+        std::uint32_t targetRaceFormId,
+        Foundation::Sex targetSex,
+        Foundation::TopologyPool targetTopology,
+        std::uint32_t donorRaceFormId,
+        Foundation::Sex donorSex,
+        Foundation::TopologyPool donorTopology) const {
+        if (targetRaceFormId == 0u || donorRaceFormId == 0u) {
+            return true;
+        }
+        const std::string targetKey = MakeRaceSexTopoCacheKey(targetRaceFormId, targetSex, targetTopology);
+        const std::string key = MakeDonorBaselineCacheKey(targetKey, donorRaceFormId, donorSex, donorTopology);
+        std::lock_guard lock(mutex_);
+        return donorBaselineCache_.contains(key);
+    }
+
+    bool TriProjectorCache::IsNpcNifSceneCached(std::uint32_t rootNpcFormId) const {
+        if (rootNpcFormId == 0u) {
+            return true;
+        }
+        std::lock_guard lock(mutex_);
+        return npcNifSceneCache_.contains(rootNpcFormId);
+    }
+
+    TriProjectorCache::EyeNifMetadata TriProjectorCache::GetOrParseEyeNifMetadata(
         std::string_view modelPath) {
         if (modelPath.empty()) {
             return {};
@@ -93,8 +444,11 @@ namespace MORWHA::Engine {
             return {};
         }
         const std::string key = ToAsciiLower(nifPath);
-        if (const auto it = eyeNifMetadataCache_.find(key); it != eyeNifMetadataCache_.end()) {
-            return it->second;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = eyeNifMetadataCache_.find(key); it != eyeNifMetadataCache_.end()) {
+                return it->second;
+            }
         }
 
         EyeNifMetadata meta{};
@@ -137,23 +491,38 @@ namespace MORWHA::Engine {
                 }
             }
         }
-        eyeNifMetadataCache_.emplace(key, meta);
-        return meta;
+
+        std::lock_guard lock(mutex_);
+        auto [it, _] = eyeNifMetadataCache_.try_emplace(key, std::move(meta));
+        return it->second;
     }
 
-    Foundation::TopologyPool TriProjectorCache::SelectDonorTopologyForVertexCountLocked(
+    Foundation::TopologyPool TriProjectorCache::SelectDonorTopologyForVertexCount(
         RE::TESRace* donorRace,
         Foundation::Sex donorSex,
         std::uint32_t sourceVertexCount) {
-        const auto prefTopo =
-            HeadPartPoolIndexer::GetSingleton().SelectPreferredTopology(donorRace, donorSex);
+        const auto& poolIndexer = HeadPartPoolIndexer::GetSingleton();
+        const auto prefTopo = poolIndexer.SelectPreferredTopology(donorRace, donorSex);
         if (donorRace && sourceVertexCount > 0u) {
-            for (const auto candTopo :
-                 { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
-                const CanonicalTriAsset* asset =
-                    GetOrBuildCanonicalTriAssetLocked(donorRace, donorSex, candTopo);
-                if (asset && asset->rig &&
-                    Core::GetRaceRigVertexCount(asset->rig) == sourceVertexCount) {
+            const Foundation::TopologyPool altTopo =
+                (prefTopo == Foundation::TopologyPool::HighPolyHead)
+                    ? Foundation::TopologyPool::Vanilla
+                    : Foundation::TopologyPool::HighPolyHead;
+            // Check preferred topology first and inspect only chargen .tri vertex count
+            // instead of building an entire unused OpaqueRaceRig for a mismatched topology.
+            for (const auto candTopo : { prefTopo, altTopo }) {
+                const auto* pool = poolIndexer.GetPool(donorRace, donorSex, candTopo);
+                if (!pool || !pool->primaryFace) {
+                    continue;
+                }
+                const char* rawChargen =
+                    pool->primaryFace->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+                const std::string chargenPath = BuildMeshVfsPath(rawChargen ? rawChargen : "");
+                if (chargenPath.empty()) {
+                    continue;
+                }
+                const auto* chargenTri = GetOrLoadTri(chargenPath);
+                if (chargenTri && Core::GetTriAssetVertexCount(chargenTri) == sourceVertexCount) {
                     return candTopo;
                 }
             }
@@ -161,219 +530,129 @@ namespace MORWHA::Engine {
         return prefTopo;
     }
 
-    const Core::OpaqueTriAsset* TriProjectorCache::GetOrLoadTriLocked(std::string_view vfsPath) {
+    const Core::OpaqueTriAsset* TriProjectorCache::GetOrLoadTri(std::string_view vfsPath) {
         if (vfsPath.empty()) {
             return nullptr;
         }
         const std::string key = ToAsciiLower(vfsPath);
-        if (const auto it = triCache_.find(key); it != triCache_.end()) {
-            return it->second.get();
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = triCache_.find(key); it != triCache_.end()) {
+                return it->second.get();
+            }
         }
 
         std::vector<std::uint8_t> bytes;
-        if (!ReadVfsFileBytes(vfsPath, bytes)) {
-            triCache_.emplace(key, nullptr);
-            return nullptr;
+        Core::TriAssetPtr parsed{};
+        if (ReadVfsFileBytes(vfsPath, bytes)) {
+            parsed = Core::LoadTriAsset(bytes);
+            if (!parsed) {
+                MORWHA_LOG_WARN("TriProjectorCache: Failed to parse '{}' as FRTRI003", vfsPath);
+            }
         }
 
-        auto parsed = Core::LoadTriAsset(bytes);
-        if (!parsed) {
-            MORWHA_LOG_WARN("TriProjectorCache: Failed to parse '{}' as FRTRI003", vfsPath);
-            triCache_.emplace(key, nullptr);
-            return nullptr;
-        }
-
-        const auto* rawPtr = parsed.get();
-        triCache_.emplace(key, std::move(parsed));
-        return rawPtr;
+        std::lock_guard lock(mutex_);
+        auto [it, _] = triCache_.try_emplace(key, std::move(parsed));
+        return it->second.get();
     }
 
-    const Core::OpaqueRaceRig* TriProjectorCache::GetOrBuildBasisLocked(
-        const RE::BGSHeadPart* facePart,
-        const RE::TESRace* race,
-        Foundation::Sex sex) {
-        if (!facePart || !race) {
+    const Core::OpaqueRaceRig* TriProjectorCache::GetOrBuildBasisFromDesc(
+        const RaceBasisWarmDesc& desc,
+        const Core::OpaqueTriAsset*& outChargenTri,
+        const Core::OpaqueTriAsset*& outEyeChargenTri) {
+        outChargenTri = nullptr;
+        outEyeChargenTri = nullptr;
+        if (!desc.IsValid()) {
             return nullptr;
         }
 
-        const char* rawChargen =
-            facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-        const std::string chargenPath = BuildMeshVfsPath(rawChargen ? rawChargen : "");
-        if (chargenPath.empty()) {
-            return nullptr;
-        }
-
-        const char* rawRace =
-            facePart->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
-        const std::string racePath = BuildMeshVfsPath(rawRace ? rawRace : "");
-
-        const char* rawDefault =
-            facePart->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
-        const std::string defaultPath = BuildMeshVfsPath(rawDefault ? rawDefault : "");
-
-        const auto* chargenTri = GetOrLoadTriLocked(chargenPath);
+        const auto tBasisStart = std::chrono::steady_clock::now();
+        const auto* chargenTri = GetOrLoadTri(desc.chargenPath);
         const std::uint32_t chargenVerts = Core::GetTriAssetVertexCount(chargenTri);
         if (!chargenTri || chargenVerts == 0u) {
             return nullptr;
         }
+        outChargenTri = chargenTri;
 
         std::string eyeChargenPath;
         std::string eyeRacePath;
         std::string eyeDefaultPath;
         std::string eyeModelPath;
         const Core::OpaqueTriAsset* eyeChargenTri = nullptr;
-        const auto& poolIndexer = HeadPartPoolIndexer::GetSingleton();
-        for (const auto topo : { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
-            const auto* pool = poolIndexer.GetPool(race, sex, topo);
-            if (!pool || pool->eyes.empty()) {
-                continue;
-            }
-            for (const auto* eyeHp : pool->eyes) {
-                if (!eyeHp) {
-                    continue;
-                }
-                const char* rawEyeTri =
-                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-                const std::string candPath = BuildMeshVfsPath(rawEyeTri ? rawEyeTri : "");
-                if (candPath.empty()) {
-                    continue;
-                }
-                const auto* loadedEye = GetOrLoadTriLocked(candPath);
-                if (loadedEye && Core::GetTriAssetVertexCount(loadedEye) > 0u) {
-                    eyeChargenPath = candPath;
-                    eyeChargenTri = loadedEye;
-                    const char* rawEyeRace =
-                        eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
-                    eyeRacePath = BuildMeshVfsPath(rawEyeRace ? rawEyeRace : "");
-                    const char* rawEyeDefault =
-                        eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
-                    eyeDefaultPath = BuildMeshVfsPath(rawEyeDefault ? rawEyeDefault : "");
-                    eyeModelPath = BuildMeshVfsPath(eyeHp->model.c_str() ? eyeHp->model.c_str() : "");
-                    break;
-                }
-            }
-            if (eyeChargenTri != nullptr) {
+        for (const auto& eyeCand : desc.eyeCandidates) {
+            const auto* loadedEye = GetOrLoadTri(eyeCand.chargenPath);
+            if (loadedEye && Core::GetTriAssetVertexCount(loadedEye) > 0u) {
+                eyeChargenPath = eyeCand.chargenPath;
+                eyeRacePath = eyeCand.racePath;
+                eyeDefaultPath = eyeCand.defaultPath;
+                eyeModelPath = eyeCand.modelPath;
+                eyeChargenTri = loadedEye;
                 break;
             }
         }
+        outEyeChargenTri = eyeChargenTri;
 
         std::string mouthChargenPath;
         std::string mouthRacePath;
         std::string mouthDefaultPath;
         const Core::OpaqueTriAsset* mouthChargenTri = nullptr;
-        const bool faceIsHph =
-            HeadPartPoolIndexer::ContainsCaseInsensitive(chargenPath, "high poly head") ||
-            HeadPartPoolIndexer::ContainsCaseInsensitive(chargenPath, "kl\\");
-        const std::array<Foundation::TopologyPool, 2> mouthTopoOrder =
-            faceIsHph
-                ? std::array<Foundation::TopologyPool, 2>{
-                      Foundation::TopologyPool::HighPolyHead,
-                      Foundation::TopologyPool::Vanilla }
-                : std::array<Foundation::TopologyPool, 2>{
-                      Foundation::TopologyPool::Vanilla,
-                      Foundation::TopologyPool::HighPolyHead };
-        auto tryLoadMouthPart = [&](const RE::BGSHeadPart* mouthHp) -> bool {
-            if (!mouthHp) {
-                return false;
-            }
-            const char* rawMouthTri =
-                mouthHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-            const std::string candPath = BuildMeshVfsPath(rawMouthTri ? rawMouthTri : "");
-            if (candPath.empty()) {
-                return false;
-            }
-            const auto* loadedMouth = GetOrLoadTriLocked(candPath);
-            if (!loadedMouth || Core::GetTriAssetVertexCount(loadedMouth) == 0u ||
-                Core::GetTriAssetTriangles(loadedMouth).empty()) {
-                return false;
-            }
-            mouthChargenPath = candPath;
-            mouthChargenTri = loadedMouth;
-            const char* rawMouthRace =
-                mouthHp->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
-            mouthRacePath = BuildMeshVfsPath(rawMouthRace ? rawMouthRace : "");
-            const char* rawMouthDefault =
-                mouthHp->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
-            mouthDefaultPath = BuildMeshVfsPath(rawMouthDefault ? rawMouthDefault : "");
-            return true;
-        };
-        for (const auto topo : mouthTopoOrder) {
-            const auto* pool = poolIndexer.GetPool(race, sex, topo);
-            if (!pool) {
-                continue;
-            }
-            if (tryLoadMouthPart(pool->primaryMouth)) {
-                break;
-            }
-            for (const auto* candMouth : pool->mouths) {
-                if (tryLoadMouthPart(candMouth)) {
-                    break;
-                }
-            }
-            if (mouthChargenTri != nullptr) {
+        for (const auto& mouthCand : desc.mouthCandidates) {
+            const auto* loadedMouth = GetOrLoadTri(mouthCand.chargenPath);
+            if (loadedMouth &&
+                Core::GetTriAssetVertexCount(loadedMouth) > 0u &&
+                !Core::GetTriAssetTriangles(loadedMouth).empty()) {
+                mouthChargenPath = mouthCand.chargenPath;
+                mouthRacePath = mouthCand.racePath;
+                mouthDefaultPath = mouthCand.defaultPath;
+                mouthChargenTri = loadedMouth;
                 break;
             }
         }
-        if (mouthChargenTri == nullptr) {
-            const RE::SEX reSex =
-                (sex == Foundation::Sex::Female) ? RE::SEX::kFemale : RE::SEX::kMale;
-            (void)tryLoadMouthPart(
-                const_cast<RE::TESRace*>(race)->GetHeadPartByType(
-                    RE::BGSHeadPart::HeadPartType::kMisc, reSex));
-        }
 
-        const auto* raceTri = racePath.empty() ? nullptr : GetOrLoadTriLocked(racePath);
-        const std::string_view primaryEdid =
-            race->GetFormEditorID() ? race->GetFormEditorID() : "";
-        const std::string_view fallbackEdid =
-            (race->morphRace && race->morphRace->GetFormEditorID())
-                ? race->morphRace->GetFormEditorID()
-                : "";
-        const std::string matchedRaceKey =
-            Core::MatchTriRaceMorphName(raceTri, chargenVerts, primaryEdid, fallbackEdid);
-
-        const std::string headModelPath =
-            BuildMeshVfsPath(facePart->model.c_str() ? facePart->model.c_str() : "");
+        const auto* raceTri = desc.racePath.empty() ? nullptr : GetOrLoadTri(desc.racePath);
+        const std::string matchedRaceKey = Core::MatchTriRaceMorphName(
+            raceTri, chargenVerts, desc.primaryEdid, desc.fallbackEdid);
 
         const std::string basisKey = std::format(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            ToAsciiLower(headModelPath),
-            ToAsciiLower(chargenPath),
-            ToAsciiLower(racePath),
+            ToAsciiLower(desc.headModelPath),
+            ToAsciiLower(desc.chargenPath),
+            ToAsciiLower(desc.racePath),
             matchedRaceKey,
             ToAsciiLower(eyeChargenPath),
             ToAsciiLower(eyeRacePath),
             ToAsciiLower(eyeDefaultPath),
-            ToAsciiLower(defaultPath),
+            ToAsciiLower(desc.defaultPath),
             ToAsciiLower(eyeModelPath),
             ToAsciiLower(mouthChargenPath),
             ToAsciiLower(mouthRacePath),
             ToAsciiLower(mouthDefaultPath));
-        if (const auto it = basisCache_.find(basisKey); it != basisCache_.end()) {
-            return it->second.get();
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = basisCache_.find(basisKey); it != basisCache_.end()) {
+                return it->second.get();
+            }
         }
 
-        const auto* exprTri = defaultPath.empty() ? nullptr : GetOrLoadTriLocked(defaultPath);
-        const auto* eyeRaceTri = eyeRacePath.empty() ? nullptr : GetOrLoadTriLocked(eyeRacePath);
+        const auto* exprTri = desc.defaultPath.empty() ? nullptr : GetOrLoadTri(desc.defaultPath);
+        const auto* eyeRaceTri = eyeRacePath.empty() ? nullptr : GetOrLoadTri(eyeRacePath);
         const auto* eyeExprTri =
-            (eyeChargenTri && !eyeDefaultPath.empty()) ? GetOrLoadTriLocked(eyeDefaultPath) : nullptr;
-        const auto* mouthRaceTri = mouthRacePath.empty() ? nullptr : GetOrLoadTriLocked(mouthRacePath);
+            (eyeChargenTri && !eyeDefaultPath.empty()) ? GetOrLoadTri(eyeDefaultPath) : nullptr;
+        const auto* mouthRaceTri = mouthRacePath.empty() ? nullptr : GetOrLoadTri(mouthRacePath);
         const auto* mouthExprTri =
-            (mouthChargenTri && !mouthDefaultPath.empty()) ? GetOrLoadTriLocked(mouthDefaultPath) : nullptr;
+            (mouthChargenTri && !mouthDefaultPath.empty()) ? GetOrLoadTri(mouthDefaultPath) : nullptr;
 
         EyeNifMetadata eyeMeta{};
         if (!eyeModelPath.empty()) {
-            eyeMeta = GetOrParseEyeNifMetadataLocked(eyeModelPath);
+            eyeMeta = GetOrParseEyeNifMetadata(eyeModelPath);
         }
 
         std::vector<float> headNifVertices;
-        if (!headModelPath.empty()) {
+        if (!desc.headModelPath.empty()) {
             std::vector<std::uint8_t> headNifBytes;
-            if (ReadVfsFileBytes(headModelPath, headNifBytes)) {
+            if (ReadVfsFileBytes(desc.headModelPath, headNifBytes)) {
                 Core::ExtractedHeadScene headScene{};
-                const std::string_view facePartEdid =
-                    facePart->GetFormEditorID() ? facePart->GetFormEditorID() : "";
-                if (Core::ParseHeadSceneNif(headNifBytes, headScene, facePartEdid, chargenVerts)) {
+                if (Core::ParseHeadSceneNif(headNifBytes, headScene, desc.facePartEdid, chargenVerts)) {
                     if (const auto* headMesh = headScene.HeadMesh();
                         headMesh &&
                         headMesh->vertexCount == chargenVerts &&
@@ -384,6 +663,7 @@ namespace MORWHA::Engine {
             }
         }
 
+        const auto tBeforeCreateRig = std::chrono::steady_clock::now();
         auto builtRig = Core::CreateRaceRigFromTriAssets(
             chargenTri,
             raceTri,
@@ -397,165 +677,166 @@ namespace MORWHA::Engine {
             mouthChargenTri,
             mouthRaceTri,
             mouthExprTri,
-            primaryEdid,
-            fallbackEdid,
+            desc.primaryEdid,
+            desc.fallbackEdid,
             headNifVertices);
+        const auto tAfterCreateRig = std::chrono::steady_clock::now();
         if (!builtRig) {
             MORWHA_LOG_WARN(
                 "TriProjectorCache: CreateRaceRigFromTriAssets failed for race {:08X} ('{}', sex={}, chargen='{}', verts={})",
-                race->GetFormID(),
-                primaryEdid,
-                static_cast<unsigned>(sex),
-                chargenPath,
+                desc.raceFormId,
+                desc.primaryEdid,
+                static_cast<unsigned>(desc.sex),
+                desc.chargenPath,
                 chargenVerts);
-            basisCache_.emplace(basisKey, nullptr);
-            return nullptr;
+        } else {
+            const double vfsTriNifMs =
+                std::chrono::duration<double, std::milli>(tBeforeCreateRig - tBasisStart).count();
+            const double createRigMs =
+                std::chrono::duration<double, std::milli>(tAfterCreateRig - tBeforeCreateRig).count();
+            MORWHA_LOG_DEBUG(
+                "SpawnTiming[TriBasisBuild]: race={:08X} ('{}') sex={} verts={} total={:.1f}ms (vfsTriNif={:.1f}, createRaceRig={:.1f})",
+                desc.raceFormId,
+                desc.primaryEdid,
+                static_cast<unsigned>(desc.sex),
+                chargenVerts,
+                vfsTriNifMs + createRigMs,
+                vfsTriNifMs,
+                createRigMs);
         }
 
-        const auto* rawPtr = builtRig.get();
-        basisCache_.emplace(basisKey, std::move(builtRig));
-        return rawPtr;
+        std::lock_guard lock(mutex_);
+        auto [it, _] = basisCache_.try_emplace(basisKey, std::move(builtRig));
+        return it->second.get();
     }
 
-    Core::Float3 TriProjectorCache::GetCanonicalRestEyeCenterLocked(
-        RE::TESRace* race,
-        Foundation::Sex sex) {
-        if (!race) {
+    Core::Float3 TriProjectorCache::GetCanonicalRestEyeCenterFromPaths(
+        std::uint32_t raceFormId,
+        Foundation::Sex sex,
+        const std::vector<std::string>& eyeModelPaths) {
+        if (raceFormId == 0u) {
             return Core::Float3{ 2.42f, 7.35f, 2.76f };
         }
-        const std::string key = std::format("{:08X}_{}", race->GetFormID(), static_cast<unsigned>(sex));
-        if (const auto it = restEyeCenterCache_.find(key); it != restEyeCenterCache_.end()) {
-            return it->second;
+        const std::string key = MakeRaceSexCacheKey(raceFormId, sex);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = restEyeCenterCache_.find(key); it != restEyeCenterCache_.end()) {
+                return it->second;
+            }
         }
 
         Core::Float3 resolved{ 2.42f, 7.35f, 2.76f };
-        const auto& poolIndexer = HeadPartPoolIndexer::GetSingleton();
-        for (const auto topo : { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
-            const auto* pool = poolIndexer.GetPool(race, sex, topo);
-            if (!pool || pool->eyes.empty()) {
+        for (const auto& modelPath : eyeModelPaths) {
+            if (modelPath.empty()) {
                 continue;
             }
-            for (const auto* eyeHp : pool->eyes) {
-                if (!eyeHp || !eyeHp->model.c_str()) {
-                    continue;
-                }
-                const EyeNifMetadata meta = GetOrParseEyeNifMetadataLocked(eyeHp->model.c_str());
-                if (meta.restRightEyeCenter.has_value()) {
-                    resolved = *meta.restRightEyeCenter;
-                    restEyeCenterCache_.emplace(key, resolved);
-                    return resolved;
-                }
+            const EyeNifMetadata meta = GetOrParseEyeNifMetadata(modelPath);
+            if (meta.restRightEyeCenter.has_value()) {
+                resolved = *meta.restRightEyeCenter;
+                break;
             }
         }
 
-        restEyeCenterCache_.emplace(key, resolved);
-        return resolved;
+        std::lock_guard lock(mutex_);
+        auto [it, _] = restEyeCenterCache_.try_emplace(key, resolved);
+        return it->second;
     }
 
-    const TriProjectorCache::CanonicalTriAsset* TriProjectorCache::GetOrBuildCanonicalTriAssetLocked(
+    const TriProjectorCache::CanonicalTriAsset* TriProjectorCache::GetOrBuildCanonicalTriAssetFromDesc(
+        const RaceBasisWarmDesc& desc) {
+        if (!desc.IsValid()) {
+            return nullptr;
+        }
+        const std::string key = MakeRaceSexTopoCacheKey(desc.raceFormId, desc.sex, desc.topology);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = canonicalAssetCache_.find(key); it != canonicalAssetCache_.end()) {
+                return it->second.get();
+            }
+        }
+
+        const Core::OpaqueTriAsset* chargenTri = nullptr;
+        const Core::OpaqueTriAsset* eyeChargenTri = nullptr;
+        const auto* rig = GetOrBuildBasisFromDesc(desc, chargenTri, eyeChargenTri);
+        if (!chargenTri || !rig || Core::GetRaceRigVertexCount(rig) == 0u) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = canonicalAssetCache_.try_emplace(key, nullptr);
+            return it->second.get();
+        }
+
+        auto asset = std::make_unique<CanonicalTriAsset>();
+        asset->chargenTri = chargenTri;
+        asset->eyeChargenTri = eyeChargenTri;
+        asset->rig = rig;
+        asset->restRightEyeCenter =
+            GetCanonicalRestEyeCenterFromPaths(desc.raceFormId, desc.sex, desc.restEyeModelPaths);
+
+        std::lock_guard lock(mutex_);
+        auto [it, _] = canonicalAssetCache_.try_emplace(key, std::move(asset));
+        return it->second.get();
+    }
+
+    const TriProjectorCache::CanonicalTriAsset* TriProjectorCache::GetOrBuildCanonicalTriAsset(
         RE::TESRace* race,
         Foundation::Sex sex,
         Foundation::TopologyPool topology) {
         if (!race) {
             return nullptr;
         }
-        const std::string key = std::format(
-            "{:08X}_{}_{}", race->GetFormID(), static_cast<unsigned>(sex), static_cast<unsigned>(topology));
-        if (const auto it = canonicalAssetCache_.find(key); it != canonicalAssetCache_.end()) {
+        const std::string key = MakeRaceSexTopoCacheKey(race->GetFormID(), sex, topology);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = canonicalAssetCache_.find(key); it != canonicalAssetCache_.end()) {
+                return it->second.get();
+            }
+        }
+
+        const auto desc = SnapshotRaceBasisWarmDesc(race, sex, topology, /*includeAnchorPool=*/false);
+        if (!desc.IsValid()) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = canonicalAssetCache_.try_emplace(key, nullptr);
             return it->second.get();
         }
-
-        const auto& poolIndexer = HeadPartPoolIndexer::GetSingleton();
-        const auto* pool = poolIndexer.GetPool(race, sex, topology);
-        if ((!pool || !pool->primaryFace) && topology == Foundation::TopologyPool::HighPolyHead) {
-            pool = poolIndexer.GetPool(race, sex, Foundation::TopologyPool::Vanilla);
-        }
-        if (!pool || !pool->primaryFace) {
-            canonicalAssetCache_.emplace(key, nullptr);
-            return nullptr;
-        }
-
-        const RE::BGSHeadPart* facePart = pool->primaryFace;
-        const char* rawChargen =
-            facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-        const std::string chargenPath = BuildMeshVfsPath(rawChargen ? rawChargen : "");
-        const auto* chargenTri = GetOrLoadTriLocked(chargenPath);
-        const auto* rig = GetOrBuildBasisLocked(facePart, race, sex);
-        if (!chargenTri || !rig || Core::GetRaceRigVertexCount(rig) == 0u) {
-            canonicalAssetCache_.emplace(key, nullptr);
-            return nullptr;
-        }
-
-        auto asset = std::make_unique<CanonicalTriAsset>();
-        asset->chargenTri = chargenTri;
-        asset->rig = rig;
-        asset->restRightEyeCenter = GetCanonicalRestEyeCenterLocked(race, sex);
-        for (const auto topo : { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
-            const auto* eyePool = poolIndexer.GetPool(race, sex, topo);
-            if (!eyePool || eyePool->eyes.empty()) {
-                continue;
-            }
-            for (const auto* eyeHp : eyePool->eyes) {
-                if (!eyeHp) {
-                    continue;
-                }
-                const char* rawEyeTri =
-                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-                const std::string eyeTriPath = BuildMeshVfsPath(rawEyeTri ? rawEyeTri : "");
-                if (eyeTriPath.empty()) {
-                    continue;
-                }
-                if (const auto* loadedEye = GetOrLoadTriLocked(eyeTriPath);
-                    loadedEye && Core::GetTriAssetVertexCount(loadedEye) > 0u) {
-                    asset->eyeChargenTri = loadedEye;
-                    break;
-                }
-            }
-            if (asset->eyeChargenTri != nullptr) {
-                break;
-            }
-        }
-
-        const auto* rawPtr = asset.get();
-        canonicalAssetCache_.emplace(key, std::move(asset));
-        return rawPtr;
+        return GetOrBuildCanonicalTriAssetFromDesc(desc);
     }
 
-    const TriProjectorCache::TargetSynthesisContext* TriProjectorCache::GetOrBuildTargetContextLocked(
-        RE::TESRace* targetRace,
-        Foundation::Sex targetSex,
-        Foundation::TopologyPool targetTopology) {
-        if (!targetRace) {
+    const TriProjectorCache::TargetSynthesisContext* TriProjectorCache::GetOrBuildTargetContextFromDesc(
+        const RaceBasisWarmDesc& desc) {
+        if (!desc.IsValid()) {
             return nullptr;
         }
-        const std::string key = std::format(
-            "{:08X}_{}_{}", targetRace->GetFormID(), static_cast<unsigned>(targetSex), static_cast<unsigned>(targetTopology));
-        if (const auto it = targetContextCache_.find(key); it != targetContextCache_.end()) {
-            return it->second.get();
+        const std::string key = MakeRaceSexTopoCacheKey(desc.raceFormId, desc.sex, desc.topology);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = targetContextCache_.find(key); it != targetContextCache_.end()) {
+                return it->second.get();
+            }
         }
 
-        const CanonicalTriAsset* canon =
-            GetOrBuildCanonicalTriAssetLocked(targetRace, targetSex, targetTopology);
+        const auto tTargetStart = std::chrono::steady_clock::now();
+        const CanonicalTriAsset* canon = GetOrBuildCanonicalTriAssetFromDesc(desc);
+        const auto tAfterCanon = std::chrono::steady_clock::now();
         if (!canon || !canon->rig || !canon->chargenTri) {
             MORWHA_LOG_WARN(
                 "TriProjectorCache: Failed to build canonical TRI asset for target key={} ('{}')",
                 key,
-                targetRace->GetFormEditorID() ? targetRace->GetFormEditorID() : "");
-            targetContextCache_.emplace(key, nullptr);
-            return nullptr;
+                desc.primaryEdid);
+            std::lock_guard lock(mutex_);
+            auto [it, _] = targetContextCache_.try_emplace(key, nullptr);
+            return it->second.get();
         }
 
-        const auto anchorPool =
-            FaceAnchorCatalog::GetSingleton().GatherMorphPoolForRace(targetRace, targetSex);
-        auto targetRig = Core::CreateTargetRig(canon->rig, canon->restRightEyeCenter, anchorPool);
+        auto targetRig = Core::CreateTargetRig(canon->rig, canon->restRightEyeCenter, desc.anchorPool);
+        const auto tAfterTargetRig = std::chrono::steady_clock::now();
         if (!targetRig) {
             MORWHA_LOG_WARN(
                 "TriProjectorCache: CreateTargetRig failed for target key={} ('{}', verts={})",
                 key,
-                targetRace->GetFormEditorID() ? targetRace->GetFormEditorID() : "",
+                desc.primaryEdid,
                 Core::GetRaceRigVertexCount(canon->rig));
-            targetContextCache_.emplace(key, nullptr);
-            return nullptr;
+            std::lock_guard lock(mutex_);
+            auto [it, _] = targetContextCache_.try_emplace(key, nullptr);
+            return it->second.get();
         }
 
         auto ctx = std::make_unique<TargetSynthesisContext>();
@@ -563,17 +844,100 @@ namespace MORWHA::Engine {
         ctx->targetRig = std::move(targetRig);
         ctx->valid = true;
 
-        MORWHA_LOG_INFO(
-            "TriProjectorCache: Built TargetSynthesisContext key={} verts={}",
+        const double canonMs =
+            std::chrono::duration<double, std::milli>(tAfterCanon - tTargetStart).count();
+        const double targetRigMs =
+            std::chrono::duration<double, std::milli>(tAfterTargetRig - tAfterCanon).count();
+        MORWHA_LOG_DEBUG(
+            "TriProjectorCache: Built TargetSynthesisContext key={} verts={} total={:.1f}ms (canonical={:.1f}, createTargetRig={:.1f})",
             key,
-            Core::GetRaceRigVertexCount(canon->rig));
+            Core::GetRaceRigVertexCount(canon->rig),
+            canonMs + targetRigMs,
+            canonMs,
+            targetRigMs);
 
-        const auto* rawPtr = ctx.get();
-        targetContextCache_.emplace(key, std::move(ctx));
-        return rawPtr;
+        std::lock_guard lock(mutex_);
+        auto [it, _] = targetContextCache_.try_emplace(key, std::move(ctx));
+        return it->second.get();
     }
 
-    const Core::OpaqueDonorRig* TriProjectorCache::GetOrBuildDonorBaselineLocked(
+    const TriProjectorCache::TargetSynthesisContext* TriProjectorCache::GetOrBuildTargetContext(
+        RE::TESRace* targetRace,
+        Foundation::Sex targetSex,
+        Foundation::TopologyPool targetTopology) {
+        if (!targetRace) {
+            return nullptr;
+        }
+        const std::string key =
+            MakeRaceSexTopoCacheKey(targetRace->GetFormID(), targetSex, targetTopology);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = targetContextCache_.find(key); it != targetContextCache_.end()) {
+                return it->second.get();
+            }
+        }
+
+        const auto desc = SnapshotRaceBasisWarmDesc(
+            targetRace, targetSex, targetTopology, /*includeAnchorPool=*/true);
+        if (!desc.IsValid()) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = targetContextCache_.try_emplace(key, nullptr);
+            return it->second.get();
+        }
+        return GetOrBuildTargetContextFromDesc(desc);
+    }
+
+    const Core::OpaqueDonorRig* TriProjectorCache::GetOrBuildDonorBaselineFromDescs(
+        const TargetSynthesisContext& targetCtx,
+        std::string_view targetKey,
+        const RaceBasisWarmDesc& donorDesc) {
+        if (!donorDesc.IsValid() || !targetCtx.targetRig) {
+            return nullptr;
+        }
+        const std::string key = MakeDonorBaselineCacheKey(
+            targetKey, donorDesc.raceFormId, donorDesc.sex, donorDesc.topology);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = donorBaselineCache_.find(key); it != donorBaselineCache_.end()) {
+                return it->second.get();
+            }
+        }
+
+        const auto tDonorBaseStart = std::chrono::steady_clock::now();
+        const CanonicalTriAsset* donorCanon = GetOrBuildCanonicalTriAssetFromDesc(donorDesc);
+        const auto tAfterDonorCanon = std::chrono::steady_clock::now();
+        if (!donorCanon || !donorCanon->rig || !donorCanon->chargenTri) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = donorBaselineCache_.try_emplace(key, nullptr);
+            return it->second.get();
+        }
+
+        auto donorRig = Core::CreateDonorRig(
+            targetCtx.targetRig.get(), donorCanon->rig, donorCanon->restRightEyeCenter);
+        const auto tAfterDonorRig = std::chrono::steady_clock::now();
+        if (!donorRig) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = donorBaselineCache_.try_emplace(key, nullptr);
+            return it->second.get();
+        }
+
+        const double donorCanonMs =
+            std::chrono::duration<double, std::milli>(tAfterDonorCanon - tDonorBaseStart).count();
+        const double createDonorRigMs =
+            std::chrono::duration<double, std::milli>(tAfterDonorRig - tAfterDonorCanon).count();
+        MORWHA_LOG_DEBUG(
+            "SpawnTiming[DonorBaselineBuild]: key='{}' total={:.1f}ms (donorCanon={:.1f}, createDonorRig={:.1f})",
+            key,
+            donorCanonMs + createDonorRigMs,
+            donorCanonMs,
+            createDonorRigMs);
+
+        std::lock_guard lock(mutex_);
+        auto [it, _] = donorBaselineCache_.try_emplace(key, std::move(donorRig));
+        return it->second.get();
+    }
+
+    const Core::OpaqueDonorRig* TriProjectorCache::GetOrBuildDonorBaseline(
         const TargetSynthesisContext& targetCtx,
         std::string_view targetKey,
         RE::TESRace* donorRace,
@@ -582,36 +946,26 @@ namespace MORWHA::Engine {
         if (!donorRace || !targetCtx.targetRig) {
             return nullptr;
         }
-        const std::string key = std::format(
-            "{}|{:08X}_{}_{}",
-            targetKey,
-            donorRace->GetFormID(),
-            static_cast<unsigned>(donorSex),
-            static_cast<unsigned>(donorTopology));
-        if (const auto it = donorBaselineCache_.find(key); it != donorBaselineCache_.end()) {
+        const std::string key = MakeDonorBaselineCacheKey(
+            targetKey, donorRace->GetFormID(), donorSex, donorTopology);
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = donorBaselineCache_.find(key); it != donorBaselineCache_.end()) {
+                return it->second.get();
+            }
+        }
+
+        const auto donorDesc = SnapshotRaceBasisWarmDesc(
+            donorRace, donorSex, donorTopology, /*includeAnchorPool=*/false);
+        if (!donorDesc.IsValid()) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = donorBaselineCache_.try_emplace(key, nullptr);
             return it->second.get();
         }
-
-        const CanonicalTriAsset* donorCanon =
-            GetOrBuildCanonicalTriAssetLocked(donorRace, donorSex, donorTopology);
-        if (!donorCanon || !donorCanon->rig || !donorCanon->chargenTri) {
-            donorBaselineCache_.emplace(key, nullptr);
-            return nullptr;
-        }
-
-        auto donorRig = Core::CreateDonorRig(
-            targetCtx.targetRig.get(), donorCanon->rig, donorCanon->restRightEyeCenter);
-        if (!donorRig) {
-            donorBaselineCache_.emplace(key, nullptr);
-            return nullptr;
-        }
-
-        const auto* rawPtr = donorRig.get();
-        donorBaselineCache_.emplace(key, std::move(donorRig));
-        return rawPtr;
+        return GetOrBuildDonorBaselineFromDescs(targetCtx, targetKey, donorDesc);
     }
 
-    Core::EyeSample TriProjectorCache::DecodeIrisTextureLocked(
+    Core::EyeSample TriProjectorCache::DecodeIrisTexture(
         std::string_view rawTexturePath,
         std::array<float, 2> uvCenter) {
         const std::string vfsPath = BuildTextureVfsPath(rawTexturePath);
@@ -621,61 +975,254 @@ namespace MORWHA::Engine {
 
         const std::string cacheKey = std::format(
             "{}|{:.2f},{:.2f}", ToAsciiLower(vfsPath), uvCenter[0], uvCenter[1]);
-        if (const auto it = irisTextureCache_.find(cacheKey); it != irisTextureCache_.end()) {
-            return it->second;
+        std::optional<State::EyeIrisCacheEntry> diskHint;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = irisTextureCache_.find(cacheKey); it != irisTextureCache_.end()) {
+                return it->second;
+            }
+            if (const auto dIt = irisDiskCache_.find(cacheKey); dIt != irisDiskCache_.end()) {
+                diskHint = dIt->second;
+            }
         }
 
         std::array<std::uint8_t, 148u> hdrBuf{};
         std::size_t hdrBytesRead = 0u;
         std::size_t totalFileBytes = 0u;
-        if (!ReadVfsFileHeaderAndTotalSize(vfsPath, hdrBuf, hdrBytesRead, totalFileBytes)) {
-            irisTextureCache_.emplace(cacheKey, Core::EyeSample{});
-            return {};
+        Core::DdsSlicePlan plan32{};
+        Core::DdsSlicePlan plan64{};
+        bool plan32Ok = false;
+        bool plan64Ok = false;
+        bool requested64InSingleStream = false;
+        bool diskSizeMatches = false;
+        std::vector<std::vector<std::uint8_t>> slices;
+
+        const bool opened = ReadVfsHeaderAndSlices(
+            vfsPath,
+            hdrBuf,
+            hdrBytesRead,
+            totalFileBytes,
+            [&](std::span<const std::uint8_t> hdr, std::size_t totalBytes) {
+                std::vector<VfsSliceRequest> reqs;
+                if (!Core::PlanDdsSlice(hdr, totalBytes, plan32, 32u)) {
+                    return reqs;
+                }
+                plan32Ok = true;
+                plan64Ok = Core::PlanDdsSlice(hdr, totalBytes, plan64, 64u);
+                diskSizeMatches =
+                    diskHint.has_value() && diskHint->totalFileBytes == totalBytes;
+                reqs.push_back(VfsSliceRequest{
+                    .byteOffset = plan32.fileByteOffset,
+                    .byteCount = plan32.sliceByteSize
+                });
+                if (!diskSizeMatches && plan64Ok) {
+                    requested64InSingleStream = true;
+                    reqs.push_back(VfsSliceRequest{
+                        .byteOffset = plan64.fileByteOffset,
+                        .byteCount = plan64.sliceByteSize
+                    });
+                }
+                return reqs;
+            },
+            slices);
+
+        if (!opened || !plan32Ok || slices.empty() || slices[0].empty()) {
+            if (opened && !plan32Ok) {
+                MORWHA_LOG_DEBUG("TriProjectorCache: Skip DDS '{}'", vfsPath);
+            }
+            std::lock_guard lock(mutex_);
+            auto [it, _] = irisTextureCache_.try_emplace(cacheKey, Core::EyeSample{});
+            return it->second;
         }
 
-        Core::DdsSlicePlan plan{};
-        if (!Core::PlanDdsSlice(
-                std::span<const std::uint8_t>(hdrBuf.data(), hdrBytesRead),
-                totalFileBytes,
-                plan,
-                32u)) {
-            MORWHA_LOG_DEBUG("TriProjectorCache: Skip DDS '{}'", vfsPath);
-            irisTextureCache_.emplace(cacheKey, Core::EyeSample{});
-            return {};
+        const std::span<const std::uint8_t> hdrSpan(hdrBuf.data(), hdrBytesRead);
+        const std::uint64_t fingerprint = State::ComputeEyeIrisFingerprint(
+            hdrSpan, static_cast<std::uint64_t>(totalFileBytes), slices[0]);
+
+        if (diskSizeMatches && diskHint->fingerprintHash64 == fingerprint) {
+            Core::EyeSample restored{};
+            std::memcpy(&restored, diskHint->sampleBytes.data(), sizeof(Core::EyeSample));
+            std::lock_guard lock(mutex_);
+            auto [it, _] = irisTextureCache_.try_emplace(cacheKey, restored);
+            return it->second;
         }
 
-        std::vector<std::uint8_t> mipSlice;
-        if (!ReadVfsFileSlice(vfsPath, plan.fileByteOffset, plan.sliceByteSize, mipSlice)) {
-            irisTextureCache_.emplace(cacheKey, Core::EyeSample{});
-            return {};
-        }
-
-        std::array<std::uint8_t, 32u * 32u * 4u> decoded{};
-        if (!Core::DecodeDdsSlice32x32(plan, mipSlice, decoded)) {
+        std::array<std::uint8_t, 32u * 32u * 4u> decoded32{};
+        if (!Core::DecodeDdsSlice32x32(plan32, slices[0], decoded32)) {
             MORWHA_LOG_DEBUG("TriProjectorCache: DDS decode failed '{}'", vfsPath);
-            irisTextureCache_.emplace(cacheKey, Core::EyeSample{});
-            return {};
+            std::lock_guard lock(mutex_);
+            auto [it, _] = irisTextureCache_.try_emplace(cacheKey, Core::EyeSample{});
+            return it->second;
         }
 
         std::array<std::uint8_t, 64u * 64u * 4u> decoded64{};
         bool hasDecoded64 = false;
-        Core::DdsSlicePlan plan64{};
-        if (Core::PlanDdsSlice(
-                std::span<const std::uint8_t>(hdrBuf.data(), hdrBytesRead),
-                totalFileBytes,
-                plan64,
-                64u)) {
-            std::vector<std::uint8_t> mipSlice64;
-            if (ReadVfsFileSlice(vfsPath, plan64.fileByteOffset, plan64.sliceByteSize, mipSlice64) &&
-                Core::DecodeDdsSlice64x64(plan64, mipSlice64, decoded64)) {
-                hasDecoded64 = true;
+        if (plan64Ok) {
+            if (requested64InSingleStream && slices.size() >= 2u && !slices[1].empty()) {
+                hasDecoded64 = Core::DecodeDdsSlice64x64(plan64, slices[1], decoded64);
+            } else if (!requested64InSingleStream) {
+                // Rare same-size retexture fallback: header+size matched disk cache, but mip32 hash changed.
+                std::vector<std::uint8_t> mipSlice64;
+                if (ReadVfsFileSlice(vfsPath, plan64.fileByteOffset, plan64.sliceByteSize, mipSlice64)) {
+                    hasDecoded64 = Core::DecodeDdsSlice64x64(plan64, mipSlice64, decoded64);
+                }
             }
         }
 
         const auto sig = Core::AnalyzeEyeMipmaps(
-            decoded, hasDecoded64 ? &decoded64 : nullptr, uvCenter);
-        irisTextureCache_.emplace(cacheKey, sig);
+            decoded32, hasDecoded64 ? &decoded64 : nullptr, uvCenter);
+
+        State::EyeIrisCacheEntry newDiskEntry{};
+        newDiskEntry.totalFileBytes = static_cast<std::uint64_t>(totalFileBytes);
+        newDiskEntry.fingerprintHash64 = fingerprint;
+        std::memcpy(newDiskEntry.sampleBytes.data(), &sig, sizeof(Core::EyeSample));
+
+        std::lock_guard lock(mutex_);
+        auto [it, _] = irisTextureCache_.try_emplace(cacheKey, sig);
+        irisDiskCache_.insert_or_assign(cacheKey, newDiskEntry);
+        irisDiskCacheDirty_ = true;
+        return it->second;
+    }
+
+    Core::EyeSample TriProjectorCache::WarmEyePartDesc(const EyePartWarmDesc& desc) {
+        if (desc.partFormId != 0u) {
+            std::lock_guard lock(mutex_);
+            if (const auto it = headPartIrisCache_.find(desc.partFormId);
+                it != headPartIrisCache_.end()) {
+                return it->second;
+            }
+        }
+
+        std::string texPath = desc.diffuseTexPath;
+        const EyeNifMetadata meta = GetOrParseEyeNifMetadata(desc.modelVfsPath);
+        if (texPath.empty()) {
+            texPath = meta.fallbackDiffusePath;
+        }
+
+        Core::EyeSample sig{};
+        if (!texPath.empty()) {
+            sig = DecodeIrisTexture(texPath, meta.corneaUv);
+        }
+        if (meta.hasEmissive) {
+            Core::SetEyeSampleEmissive(sig, true);
+        }
+
+        if (desc.partFormId != 0u) {
+            std::lock_guard lock(mutex_);
+            auto [it, _] = headPartIrisCache_.try_emplace(desc.partFormId, sig);
+            return it->second;
+        }
         return sig;
+    }
+
+    void TriProjectorCache::WarmCanonicalTriAssetDesc(const RaceBasisWarmDesc& desc) {
+        if (desc.IsValid()) {
+            (void)GetOrBuildCanonicalTriAssetFromDesc(desc);
+        }
+    }
+
+    void TriProjectorCache::WarmTargetContextDesc(const RaceBasisWarmDesc& desc) {
+        if (desc.IsValid()) {
+            (void)GetOrBuildTargetContextFromDesc(desc);
+        }
+    }
+
+    Core::ExtractedHeadScene TriProjectorCache::WarmDonorNifDesc(const DonorNifWarmDesc& desc) {
+        if (desc.rootNpcFormId == 0u) {
+            return {};
+        }
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = npcNifSceneCache_.find(desc.rootNpcFormId);
+                it != npcNifSceneCache_.end()) {
+                return it->second;
+            }
+        }
+
+        Core::ExtractedHeadScene parsed{};
+        std::vector<std::uint8_t> nifBytes;
+        if (!desc.faceGeomPath.empty() && ReadVfsFileBytes(desc.faceGeomPath, nifBytes)) {
+            if (!Core::ParseHeadSceneNif(nifBytes, parsed, desc.prefFacePartEdid, 0u)) {
+                MORWHA_LOG_WARN(
+                    "TriProjectorCache: Failed FaceGeom parse '{}' for {:08X}",
+                    desc.faceGeomPath,
+                    desc.rootNpcFormId);
+                parsed = {};
+            }
+        }
+
+        std::lock_guard lock(mutex_);
+        auto [it, _] = npcNifSceneCache_.try_emplace(desc.rootNpcFormId, std::move(parsed));
+        return it->second;
+    }
+
+    void TriProjectorCache::WarmDonorWithTargetDesc(
+        const DonorNifWarmDesc* optionalNifDesc,
+        const EyePartWarmDesc* optionalEyePartDesc,
+        const RaceBasisWarmDesc* optionalTargetDesc,
+        const RaceBasisWarmDesc* optionalDonorPrefDesc,
+        const RaceBasisWarmDesc* optionalDonorAltDesc,
+        std::uint32_t knownHeadVertexCount) {
+        std::uint32_t headVerts = knownHeadVertexCount;
+        std::string sceneEyeTex;
+        std::array<float, 2> uvCenter{ -1.0f, -1.0f };
+
+        if (optionalNifDesc && optionalNifDesc->rootNpcFormId != 0u) {
+            const auto scene = WarmDonorNifDesc(*optionalNifDesc);
+            if (const auto* headPtr = scene.HeadMesh();
+                headPtr != nullptr && headPtr->vertexCount >= 100u) {
+                headVerts = headPtr->vertexCount;
+            }
+            sceneEyeTex = scene.eyeDiffuseTexturePath;
+            for (const std::size_t idx : scene.eyeMeshIndices) {
+                if (idx < scene.allMeshes.size()) {
+                    const auto& em = scene.allMeshes[idx];
+                    if (uvCenter[0] < 0.0f && !em.vertices.empty() && !em.uvs.empty()) {
+                        uvCenter = Core::LocateEyeTextureCenter(em.vertices, em.uvs, em.triangles);
+                    }
+                }
+            }
+        }
+
+        if (optionalEyePartDesc && optionalEyePartDesc->partFormId != 0u) {
+            const auto eyeMeta = GetOrParseEyeNifMetadata(optionalEyePartDesc->modelVfsPath);
+            if (uvCenter[0] < 0.0f && eyeMeta.corneaUv[0] >= 0.0f) {
+                uvCenter = eyeMeta.corneaUv;
+            }
+            (void)WarmEyePartDesc(*optionalEyePartDesc);
+        }
+
+        if (!sceneEyeTex.empty()) {
+            (void)DecodeIrisTexture(sceneEyeTex, uvCenter);
+        }
+
+        const RaceBasisWarmDesc* chosenDonorDesc = optionalDonorPrefDesc;
+        if (headVerts > 0u && optionalDonorPrefDesc && optionalDonorPrefDesc->IsValid()) {
+            const auto* prefTri = GetOrLoadTri(optionalDonorPrefDesc->chargenPath);
+            if (!prefTri || Core::GetTriAssetVertexCount(prefTri) != headVerts) {
+                if (optionalDonorAltDesc && optionalDonorAltDesc->IsValid()) {
+                    const auto* altTri = GetOrLoadTri(optionalDonorAltDesc->chargenPath);
+                    if (altTri && Core::GetTriAssetVertexCount(altTri) == headVerts) {
+                        chosenDonorDesc = optionalDonorAltDesc;
+                    }
+                }
+            }
+        }
+
+        if (chosenDonorDesc && chosenDonorDesc->IsValid()) {
+            if (optionalTargetDesc && optionalTargetDesc->IsValid()) {
+                const auto* targetCtx = GetOrBuildTargetContextFromDesc(*optionalTargetDesc);
+                if (targetCtx && targetCtx->valid && targetCtx->targetRig) {
+                    const std::string targetKey = MakeRaceSexTopoCacheKey(
+                        optionalTargetDesc->raceFormId,
+                        optionalTargetDesc->sex,
+                        optionalTargetDesc->topology);
+                    (void)GetOrBuildDonorBaselineFromDescs(*targetCtx, targetKey, *chosenDonorDesc);
+                }
+            } else {
+                (void)GetOrBuildCanonicalTriAssetFromDesc(*chosenDonorDesc);
+            }
+        }
     }
 
     Core::EyeSample TriProjectorCache::GetOrDecodeIrisTexture(
@@ -684,8 +1231,7 @@ namespace MORWHA::Engine {
         if (rawTexturePath.empty()) {
             return {};
         }
-        std::lock_guard lock(mutex_);
-        return DecodeIrisTextureLocked(rawTexturePath, uvCenter);
+        return DecodeIrisTexture(rawTexturePath, uvCenter);
     }
 
     Core::EyeSample TriProjectorCache::GetOrDecodeEyeHeadPartIris(
@@ -693,36 +1239,14 @@ namespace MORWHA::Engine {
         if (!eyePart) {
             return {};
         }
-        std::lock_guard lock(mutex_);
         const RE::FormID partId = eyePart->GetFormID();
-        if (const auto it = headPartIrisCache_.find(partId); it != headPartIrisCache_.end()) {
-            return it->second;
-        }
-
-        std::string texPath;
-        if (eyePart->textureSet != nullptr) {
-            const char* p =
-                eyePart->textureSet->textures[RE::BSTextureSet::Texture::kDiffuse].textureName.c_str();
-            if (p && p[0] != '\0') {
-                texPath = p;
+        {
+            std::lock_guard lock(mutex_);
+            if (const auto it = headPartIrisCache_.find(partId); it != headPartIrisCache_.end()) {
+                return it->second;
             }
         }
-
-        const EyeNifMetadata meta = GetOrParseEyeNifMetadataLocked(
-            eyePart->model.c_str() ? eyePart->model.c_str() : "");
-        if (texPath.empty()) {
-            texPath = meta.fallbackDiffusePath;
-        }
-
-        Core::EyeSample sig{};
-        if (!texPath.empty()) {
-            sig = DecodeIrisTextureLocked(texPath, meta.corneaUv);
-        }
-        if (meta.hasEmissive) {
-            Core::SetEyeSampleEmissive(sig, true);
-        }
-        headPartIrisCache_.emplace(partId, sig);
-        return sig;
+        return WarmEyePartDesc(SnapshotEyePartWarmDesc(eyePart));
     }
 
     DonorGeometryBundle TriProjectorCache::ExtractDonorGeometryAndIris(
@@ -736,6 +1260,7 @@ namespace MORWHA::Engine {
         RE::BGSHeadPart* eyePart) {
         DonorGeometryBundle out{};
         out.donorSex = sex;
+        const auto tExtractStart = std::chrono::steady_clock::now();
 
         RE::TESRace* unwrappedRace = UnwrapToPlayableSynthesisRace(originalRace, sex);
         if (!unwrappedRace && rootFaceNpc) {
@@ -761,37 +1286,7 @@ namespace MORWHA::Engine {
 
         // Priority 2 (Static / Overhaul NPCs): VFS FaceGeom .nif (immune to idle blinks & dialogue smiles).
         if (!out.has3dGeometry && !isPlayer && rootFaceNpc && !IsDynamicDpfNpc(rootFaceNpc)) {
-            std::lock_guard lock(mutex_);
-            if (const auto cachedIt = npcNifSceneCache_.find(rootFormId);
-                cachedIt != npcNifSceneCache_.end()) {
-                out.faceScene = cachedIt->second;
-            } else {
-                const std::string faceGeomPath = BuildNpcFaceGeomVfsPath(rootFaceNpc);
-                std::vector<std::uint8_t> nifBytes;
-                if (!faceGeomPath.empty() && ReadVfsFileBytes(faceGeomPath, nifBytes)) {
-                    RE::BGSHeadPart* faceHp =
-                        rootFaceNpc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
-                    if (!faceHp) {
-                        faceHp = rootFaceNpc->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
-                    }
-                    const std::string_view prefEdid =
-                        (faceHp && faceHp->GetFormEditorID()) ? faceHp->GetFormEditorID() : "";
-                    Core::ExtractedHeadScene parsed{};
-                    if (Core::ParseHeadSceneNif(nifBytes, parsed, prefEdid, 0u)) {
-                        npcNifSceneCache_.emplace(rootFormId, parsed);
-                        out.faceScene = std::move(parsed);
-                    } else {
-                        MORWHA_LOG_WARN(
-                            "TriProjectorCache: Failed FaceGeom parse '{}' for {:08X} ('{}')",
-                            faceGeomPath,
-                            rootFormId,
-                            npcName);
-                        npcNifSceneCache_.emplace(rootFormId, Core::ExtractedHeadScene{});
-                    }
-                } else {
-                    npcNifSceneCache_.emplace(rootFormId, Core::ExtractedHeadScene{});
-                }
-            }
+            out.faceScene = WarmDonorNifDesc(SnapshotDonorNifWarmDesc(rootFaceNpc));
             if (const auto* headPtr = out.faceScene.HeadMesh();
                 headPtr != nullptr && headPtr->vertexCount >= 100u) {
                 out.has3dGeometry = true;
@@ -815,11 +1310,9 @@ namespace MORWHA::Engine {
 
         // Priority 4 (Unloaded Tier-1 FaceData synthesis -> 3D vertices + shifted eyeballs).
         if (!out.has3dGeometry && unwrappedRace != nullptr && (tier1HasNonZero || !isPlayer)) {
-            std::lock_guard lock(mutex_);
             const auto prefTopo =
                 HeadPartPoolIndexer::GetSingleton().SelectPreferredTopology(unwrappedRace, sex);
-            const auto* canon =
-                GetOrBuildCanonicalTriAssetLocked(unwrappedRace, sex, prefTopo);
+            const auto* canon = GetOrBuildCanonicalTriAsset(unwrappedRace, sex, prefTopo);
             if (canon && canon->chargenTri && canon->rig) {
                 auto verts = Core::BuildMorphedVerticesFromTri(canon->rig, canon->chargenTri, tier1Morphs);
                 if (!verts.empty()) {
@@ -870,8 +1363,7 @@ namespace MORWHA::Engine {
 
         EyeNifMetadata eyeMeta{};
         if (eyePart && eyePart->model.c_str() != nullptr) {
-            std::lock_guard lock(mutex_);
-            eyeMeta = GetOrParseEyeNifMetadataLocked(eyePart->model.c_str());
+            eyeMeta = GetOrParseEyeNifMetadata(eyePart->model.c_str());
             if (eyeMeta.hasEmissive) {
                 hasEmissive = true;
             }
@@ -904,9 +1396,11 @@ namespace MORWHA::Engine {
             Core::SetEyeSampleEmissive(out.irisSignature, true);
         }
 
+        const double extractMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tExtractStart).count();
         const auto previewRgb = Core::GetEyeSamplePreviewRgb(out.irisSignature);
         MORWHA_LOG_INFO(
-            "TriProjectorCache: donor={:08X} ('{}') tier={} verts={} eyeOk={} eyeRgb=({},{},{}) eyeTex='{}' mortalEye={} emissive={}",
+            "TriProjectorCache: donor={:08X} ('{}') tier={} verts={} eyeOk={} eyeRgb=({},{},{}) eyeTex='{}' mortalEye={} emissive={} elapsed={:.1f}ms",
             rootFormId,
             npcName,
             static_cast<unsigned>(out.sourceTier),
@@ -917,7 +1411,8 @@ namespace MORWHA::Engine {
             previewRgb.b,
             texToDecode,
             Core::IsEyeSampleNormalMortal(out.irisSignature),
-            Core::HasEyeSampleEmissive(out.irisSignature));
+            Core::HasEyeSampleEmissive(out.irisSignature),
+            extractMs);
 
         return out;
     }
@@ -947,15 +1442,13 @@ namespace MORWHA::Engine {
             unwrappedTarget = targetRace;
         }
 
-        std::lock_guard lock(mutex_);
-        const std::string targetKey = std::format(
-            "{:08X}_{}_{}",
-            unwrappedTarget->GetFormID(),
-            static_cast<unsigned>(targetSex),
-            static_cast<unsigned>(targetTopology));
+        const auto tProjStart = std::chrono::steady_clock::now();
+        const std::string targetKey =
+            MakeRaceSexTopoCacheKey(unwrappedTarget->GetFormID(), targetSex, targetTopology);
 
         const TargetSynthesisContext* ctx =
-            GetOrBuildTargetContextLocked(unwrappedTarget, targetSex, targetTopology);
+            GetOrBuildTargetContext(unwrappedTarget, targetSex, targetTopology);
+        const auto tAfterTargetCtx = std::chrono::steady_clock::now();
         if (!ctx || !ctx->valid || !ctx->targetRig || !ctx->canonical.rig) {
             return out;
         }
@@ -973,14 +1466,14 @@ namespace MORWHA::Engine {
             if (!headMesh || headMesh->vertexCount < 12u) {
                 return;
             }
-            const auto donorTopo = SelectDonorTopologyForVertexCountLocked(
+            const auto donorTopo = SelectDonorTopologyForVertexCount(
                 donor->unwrappedDonorRace, donor->donorSex, donor->sourceVertexCount);
             const CanonicalTriAsset* donorCanon =
-                GetOrBuildCanonicalTriAssetLocked(donor->unwrappedDonorRace, donor->donorSex, donorTopo);
+                GetOrBuildCanonicalTriAsset(donor->unwrappedDonorRace, donor->donorSex, donorTopo);
             if (!donorCanon || !donorCanon->rig || !donorCanon->chargenTri) {
                 return;
             }
-            const Core::OpaqueDonorRig* baseline = GetOrBuildDonorBaselineLocked(
+            const Core::OpaqueDonorRig* baseline = GetOrBuildDonorBaseline(
                 *ctx, targetKey, donor->unwrappedDonorRace, donor->donorSex, donorTopo);
             if (!baseline) {
                 return;
@@ -1000,7 +1493,7 @@ namespace MORWHA::Engine {
                         targetSpaceDonorRace = childSibling;
                     }
                 }
-                const CanonicalTriAsset* donorTargetSpace = GetOrBuildCanonicalTriAssetLocked(
+                const CanonicalTriAsset* donorTargetSpace = GetOrBuildCanonicalTriAsset(
                     targetSpaceDonorRace, targetSex, targetTopology);
                 if (donorTargetSpace &&
                     donorTargetSpace->chargenTri == ctx->canonical.chargenTri &&
@@ -1020,6 +1513,7 @@ namespace MORWHA::Engine {
         if (!isOneDonorRelative) {
             prepareDonor(donorB, bufB);
         }
+        const auto tAfterPrepDonors = std::chrono::steady_clock::now();
         if (!bufA.input.valid && !bufB.input.valid) {
             return out;
         }
@@ -1040,9 +1534,9 @@ namespace MORWHA::Engine {
         if (allowCrossRaceMorphs && !isOneDonorRelative && donorA && donorB &&
             donorA->unwrappedDonorRace && donorB->unwrappedDonorRace &&
             donorA->unwrappedDonorRace != donorB->unwrappedDonorRace) {
-            const auto* canonA = GetOrBuildCanonicalTriAssetLocked(
+            const auto* canonA = GetOrBuildCanonicalTriAsset(
                 donorA->unwrappedDonorRace, targetSex, targetTopology);
-            const auto* canonB = GetOrBuildCanonicalTriAssetLocked(
+            const auto* canonB = GetOrBuildCanonicalTriAsset(
                 donorB->unwrappedDonorRace, targetSex, targetTopology);
             if (canonA && canonA->chargenTri == ctx->canonical.chargenTri &&
                 canonB && canonB->chargenTri == ctx->canonical.chargenTri) {
@@ -1072,6 +1566,7 @@ namespace MORWHA::Engine {
         const std::vector<float> anchorVerts = SynthesizeSanitizedAnchorVertices(
             targetGeom, morphAllowRace, targetSex, faceRelated, secondRaceForNoseEyes,
             allowedNose, allowedEyes, individualAnchor, effectiveJuvenile);
+        const auto tAfterAnchor = std::chrono::steady_clock::now();
 
         Core::MeshProjectionRequest projReq{};
         projReq.targetRig = ctx->targetRig.get();
@@ -1089,6 +1584,27 @@ namespace MORWHA::Engine {
         projReq.seed = seed;
 
         const auto proj = Core::ProjectDonorMeshesToTargetMorphs(projReq);
+        const auto tAfterSolve = std::chrono::steady_clock::now();
+        {
+            const double targetCtxMs =
+                std::chrono::duration<double, std::milli>(tAfterTargetCtx - tProjStart).count();
+            const double prepDonorsMs =
+                std::chrono::duration<double, std::milli>(tAfterPrepDonors - tAfterTargetCtx).count();
+            const double anchorMs =
+                std::chrono::duration<double, std::milli>(tAfterAnchor - tAfterPrepDonors).count();
+            const double solveMs =
+                std::chrono::duration<double, std::milli>(tAfterSolve - tAfterAnchor).count();
+            MORWHA_LOG_DEBUG(
+                "SpawnTiming[Project3d]: target={:08X} sex={} topo={} total={:.1f}ms (targetCtx={:.1f}, prepDonors={:.1f}, anchor={:.1f}, solve={:.1f})",
+                unwrappedTarget->GetFormID(),
+                static_cast<unsigned>(targetSex),
+                static_cast<unsigned>(targetTopology),
+                targetCtxMs + prepDonorsMs + anchorMs + solveMs,
+                targetCtxMs,
+                prepDonorsMs,
+                anchorMs,
+                solveMs);
+        }
         out.skullResidualA = proj.donorAResidual;
         out.skullResidualB = proj.donorBResidual;
         out.projectedRmse = proj.fitError;
@@ -1175,9 +1691,8 @@ namespace MORWHA::Engine {
         if (!unwrapped) {
             unwrapped = targetRace;
         }
-        std::lock_guard lock(mutex_);
         const CanonicalTriAsset* canon =
-            GetOrBuildCanonicalTriAssetLocked(unwrapped, targetSex, targetTopology);
+            GetOrBuildCanonicalTriAsset(unwrapped, targetSex, targetTopology);
         if (!canon || !canon->rig) {
             return;
         }
@@ -1214,11 +1729,10 @@ namespace MORWHA::Engine {
             return {};
         }
 
-        std::lock_guard lock(mutex_);
         const CanonicalTriAsset* canonTarget =
-            GetOrBuildCanonicalTriAssetLocked(unwrappedTarget, sex, topology);
+            GetOrBuildCanonicalTriAsset(unwrappedTarget, sex, topology);
         const CanonicalTriAsset* canonSecondary =
-            GetOrBuildCanonicalTriAssetLocked(unwrappedSecondary, sex, topology);
+            GetOrBuildCanonicalTriAsset(unwrappedSecondary, sex, topology);
         if (!canonTarget || !canonSecondary ||
             !canonTarget->chargenTri || !canonTarget->rig || !canonSecondary->rig ||
             canonTarget->chargenTri != canonSecondary->chargenTri) {
@@ -1239,9 +1753,8 @@ namespace MORWHA::Engine {
         if (!unwrappedTarget) {
             unwrappedTarget = targetRace;
         }
-        std::lock_guard lock(mutex_);
         const CanonicalTriAsset* canonTarget =
-            GetOrBuildCanonicalTriAssetLocked(unwrappedTarget, sex, topology);
+            GetOrBuildCanonicalTriAsset(unwrappedTarget, sex, topology);
         if (!canonTarget || !canonTarget->rig) {
             return {};
         }

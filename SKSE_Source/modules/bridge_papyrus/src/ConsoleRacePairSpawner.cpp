@@ -3,6 +3,7 @@
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
 #include "morwha/engine/TesNpcHydrator.h"
+#include "morwha/state/SessionEpoch.h"
 
 #include <RE/A/Actor.h>
 #include <RE/C/ConsoleLog.h>
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cctype>
 #include <format>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
@@ -232,6 +234,80 @@ namespace MORWHA::Bridge::Papyrus {
             return nullptr;
         }
 
+        struct PlannedBatchEntry {
+            RE::FormID parentAId{ 0u };
+            RE::FormID parentBId{ 0u };
+            std::string parentAName{};
+            std::string parentBName{};
+            std::int32_t sexInt{ 0 };
+            std::string displayName{};
+            std::string slotKeyPrefix{};
+        };
+
+        struct BatchSpawnState {
+            State::SessionEpoch epoch{ 0u };
+            RE::ActorHandle anchorHandle{};
+            Foundation::AgeBracket batchAge{ Foundation::AgeBracket::Auto };
+            bool isChildBatch{ false };
+            std::size_t spawnedCount{ 0u };
+            std::vector<PlannedBatchEntry> entries{};
+        };
+
+        void DispatchRacePairBatchItem(
+            std::shared_ptr<BatchSpawnState> state,
+            std::size_t idx) {
+            if (!state || idx >= state->entries.size() ||
+                !State::IsSessionEpochCurrent(state->epoch)) {
+                return;
+            }
+            const auto anchorPtr = state->anchorHandle.get();
+            auto* anchorActor = anchorPtr ? anchorPtr->As<RE::Actor>() : nullptr;
+            if (!anchorActor || anchorActor->IsDeleted()) {
+                return;
+            }
+            const auto& entry = state->entries[idx];
+            auto* parentA = RE::TESForm::LookupByID<RE::TESNPC>(entry.parentAId);
+            auto* parentB = RE::TESForm::LookupByID<RE::TESNPC>(entry.parentBId);
+            if (!parentA || !parentB || parentA == parentB) {
+                DispatchRacePairBatchItem(std::move(state), idx + 1u);
+                return;
+            }
+
+            App::MortalSpawnRequest req{};
+            req.anchor = anchorActor;
+            req.donorMode = Foundation::DonorMode::TwoDonorOffspring;
+            req.donorA = parentA;
+            req.donorB = parentB;
+            req.sexInt = entry.sexInt;
+            req.ageBracket = state->batchAge;
+            req.displayName = entry.displayName;
+            req.slotKeyPrefix = entry.slotKeyPrefix;
+
+            const bool isChildBatch = state->isChildBatch;
+            const std::size_t currentSpawned = state->spawnedCount;
+            const bool started = App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                req,
+                [state, idx](App::MortalSpawnOutcome outcome) mutable {
+                    const auto& doneEntry = state->entries[idx];
+                    if (outcome.actor) {
+                        ++state->spawnedCount;
+                        PrintLine(std::format(
+                            "  {} -> '{}' ({:08X}) x '{}' ({:08X})",
+                            doneEntry.displayName,
+                            doneEntry.parentAName,
+                            doneEntry.parentAId,
+                            doneEntry.parentBName,
+                            doneEntry.parentBId));
+                    } else if (state->isChildBatch && state->spawnedCount == 0u) {
+                        return;
+                    }
+                    DispatchRacePairBatchItem(std::move(state), idx + 1u);
+                });
+            if (!started && !(isChildBatch && currentSpawned == 0u)) {
+                DispatchRacePairBatchItem(std::move(state), idx + 1u);
+            }
+        }
+
     }  // namespace
 
     RE::TESRace* FindRaceByToken(std::string_view token) {
@@ -322,13 +398,14 @@ namespace MORWHA::Bridge::Papyrus {
             std::chrono::steady_clock::now().time_since_epoch().count());
         std::mt19937_64 rng(tickSeed ^ ((++s_batchNonce) * 0x9E3779B97F4A7C15ull));
 
-        auto& coord = App::SynthesisCoordinator::GetSingleton();
-        bool abortedBatch = false;
-        std::size_t spawnedCount = 0u;
+        auto state = std::make_shared<BatchSpawnState>();
+        state->epoch = State::GetSessionEpoch();
+        state->anchorHandle = player->GetHandle();
+        state->batchAge = batchAge;
+        state->isChildBatch = isChildBatch;
+        state->entries.reserve(6u);
+
         for (const std::int32_t sex : { 0, 1 }) {
-            if (abortedBatch) {
-                break;
-            }
             for (int n = 1; n <= 3; ++n) {
                 bool useAMaleBFemale = canAMaleBFemale;
                 if (canAMaleBFemale && canAFemaleBMale) {
@@ -348,34 +425,22 @@ namespace MORWHA::Bridge::Papyrus {
                     continue;
                 }
 
-                App::MortalSpawnRequest req{};
-                req.anchor = player;
-                req.donorMode = Foundation::DonorMode::TwoDonorOffspring;
-                req.donorA = parentA;
-                req.donorB = parentB;
-                req.sexInt = sex;
-                req.ageBracket = batchAge;
-                req.displayName = isChildBatch
-                    ? std::format("{} Kid {}{}", pairLabel, sex == 0 ? 'M' : 'F', n)
-                    : std::format("{} {}{}", pairLabel, sex == 0 ? 'M' : 'F', n);
-                req.slotKeyPrefix = isChildBatch ? "child_offspring" : "offspring_mortal";
-
-                const auto outcome = coord.SpawnMortal(req);
-                if (outcome.actor) {
-                    ++spawnedCount;
-                    PrintLine(std::format(
-                        "  {} -> '{}' ({:08X}) x '{}' ({:08X})",
-                        req.displayName,
-                        parentA->GetFullName() ? parentA->GetFullName() : "",
-                        parentA->GetFormID(),
-                        parentB->GetFullName() ? parentB->GetFullName() : "",
-                        parentB->GetFormID()));
-                } else if (isChildBatch && spawnedCount == 0u) {
-                    abortedBatch = true;
-                    break;
-                }
+                state->entries.push_back(PlannedBatchEntry{
+                    .parentAId = parentA->GetFormID(),
+                    .parentBId = parentB->GetFormID(),
+                    .parentAName = parentA->GetFullName() ? parentA->GetFullName() : "",
+                    .parentBName = parentB->GetFullName() ? parentB->GetFullName() : "",
+                    .sexInt = sex,
+                    .displayName = isChildBatch
+                        ? std::format("{} Kid {}{}", pairLabel, sex == 0 ? 'M' : 'F', n)
+                        : std::format("{} {}{}", pairLabel, sex == 0 ? 'M' : 'F', n),
+                    .slotKeyPrefix = isChildBatch ? "child_offspring" : "offspring_mortal"
+                });
             }
         }
+
+        // Chain async spawns 1-by-1 across frames so each NPC finalizes cleanly without freezing.
+        DispatchRacePairBatchItem(std::move(state), 0u);
         return true;
     }
 

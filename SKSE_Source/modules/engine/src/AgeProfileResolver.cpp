@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -36,17 +37,21 @@ namespace MORWHA::Engine {
         }
 
         std::mutex& ComplexionCacheMutex() noexcept {
-            static std::mutex s_mutex;
-            return s_mutex;
+            static auto* s_mutex = new std::mutex();
+            return *s_mutex;
         }
 
         std::unordered_map<std::string, Core::ComplexionSample>& ComplexionPathCache() noexcept {
-            static std::unordered_map<std::string, Core::ComplexionSample> s_cache;
-            return s_cache;
+            static auto* s_cache = new std::unordered_map<std::string, Core::ComplexionSample>();
+            return *s_cache;
         }
 
         [[nodiscard]] Core::ComplexionSample DecodeAndAnalyzeVfsTexture(
-            std::string_view rawTexPath) {
+            std::string_view rawTexPath,
+            bool* outCacheMiss = nullptr) {
+            if (outCacheMiss) {
+                *outCacheMiss = false;
+            }
             if (rawTexPath.empty()) {
                 return Core::ComplexionSample{};
             }
@@ -63,30 +68,47 @@ namespace MORWHA::Engine {
                 }
             }
 
+            if (outCacheMiss) {
+                *outCacheMiss = true;
+            }
+
             Core::ComplexionSample sig{};
             std::array<std::uint8_t, 160> headerBuf{};
             std::size_t headerRead = 0;
             std::size_t totalFileBytes = 0;
             Core::DdsSlicePlan plan{};
-            std::vector<std::uint8_t> mipBytes;
-            std::array<std::uint8_t, 32u * 32u * 4u> decoded{};
+            bool planOk = false;
+            std::vector<std::vector<std::uint8_t>> slices;
 
-            if (ReadVfsFileHeaderAndTotalSize(vfsPath, headerBuf, headerRead, totalFileBytes) &&
-                Core::PlanDdsSlice(
-                    std::span<const std::uint8_t>(headerBuf.data(), headerRead),
+            if (ReadVfsHeaderAndSlices(
+                    vfsPath,
+                    headerBuf,
+                    headerRead,
                     totalFileBytes,
-                    plan,
-                    32u) &&
-                ReadVfsFileSlice(vfsPath, plan.fileByteOffset, plan.sliceByteSize, mipBytes) &&
-                Core::DecodeDdsSlice32x32(plan, mipBytes, decoded)) {
-                sig = Core::AnalyzeComplexionMipmap(decoded);
+                    [&](std::span<const std::uint8_t> hdr, std::size_t totalBytes) {
+                        std::vector<VfsSliceRequest> reqs;
+                        if (Core::PlanDdsSlice(hdr, totalBytes, plan, 32u)) {
+                            planOk = true;
+                            reqs.push_back(VfsSliceRequest{
+                                .byteOffset = plan.fileByteOffset,
+                                .byteCount = plan.sliceByteSize
+                            });
+                        }
+                        return reqs;
+                    },
+                    slices) &&
+                planOk && !slices.empty() && !slices[0].empty()) {
+                std::array<std::uint8_t, 32u * 32u * 4u> decoded{};
+                if (Core::DecodeDdsSlice32x32(plan, slices[0], decoded)) {
+                    sig = Core::AnalyzeComplexionMipmap(decoded);
+                }
             }
 
             {
                 std::lock_guard lock(ComplexionCacheMutex());
-                ComplexionPathCache().emplace(vfsPath, sig);
+                auto [it, _] = ComplexionPathCache().try_emplace(vfsPath, sig);
+                return it->second;
             }
-            return sig;
         }
 
         void UpsertAgeTintLayer(
@@ -305,6 +327,10 @@ namespace MORWHA::Engine {
             return candidates.front();
         }
 
+        const auto tComplexionStart = std::chrono::steady_clock::now();
+        const VfsReadCounters vfsBefore = SnapshotVfsReadCounters();
+        std::size_t cacheMisses = 0u;
+
         std::vector<Core::ComplexionSample> detailSigs(candidates.size());
         std::size_t nonBaselineDetailCount = 0u;
         for (std::size_t i = 0; i < candidates.size(); ++i) {
@@ -313,11 +339,16 @@ namespace MORWHA::Engine {
             // kSubsurfaceTint (slot 2).
             const char* detailPath =
                 candidates[i]->textures[RE::BSTextureSet::Textures::kDetailMap].textureName.c_str();
-            detailSigs[i] = DecodeAndAnalyzeVfsTexture(detailPath ? detailPath : "");
+            bool missed = false;
+            detailSigs[i] = DecodeAndAnalyzeVfsTexture(detailPath ? detailPath : "", &missed);
+            if (missed) {
+                ++cacheMisses;
+            }
             if (Core::IsComplexionNonBaseline(detailSigs[i])) {
                 ++nonBaselineDetailCount;
             }
         }
+        const auto tAfterDetail = std::chrono::steady_clock::now();
 
         std::vector<Core::ComplexionSample> normalSigs;
         if (nonBaselineDetailCount == 0u) {
@@ -337,10 +368,34 @@ namespace MORWHA::Engine {
                 for (std::size_t i = 0; i < candidates.size(); ++i) {
                     const char* normPath =
                         candidates[i]->textures[RE::BSTextureSet::Textures::kNormal].textureName.c_str();
-                    normalSigs[i] = DecodeAndAnalyzeVfsTexture(normPath ? normPath : "");
+                    bool missed = false;
+                    normalSigs[i] = DecodeAndAnalyzeVfsTexture(normPath ? normPath : "", &missed);
+                    if (missed) {
+                        ++cacheMisses;
+                    }
                 }
             }
         }
+        const auto tComplexionEnd = std::chrono::steady_clock::now();
+        const VfsReadCounters vfsAfter = SnapshotVfsReadCounters();
+        const double detailMs =
+            std::chrono::duration<double, std::milli>(tAfterDetail - tComplexionStart).count();
+        const double normalMs =
+            std::chrono::duration<double, std::milli>(tComplexionEnd - tAfterDetail).count();
+        MORWHA_LOG_DEBUG(
+            "SpawnTiming[Complexion]: race={:08X} sex={} cands={} misses={} nonBaseDetail={} total={:.1f}ms (detail={:.1f}, normal={:.1f}, hdr={}, slice={}, bsaDrains={}, drainedKB={:.1f})",
+            targetRace ? targetRace->GetFormID() : 0u,
+            static_cast<unsigned>(sex),
+            candidates.size(),
+            cacheMisses,
+            nonBaselineDetailCount,
+            detailMs + normalMs,
+            detailMs,
+            normalMs,
+            vfsAfter.headerReads - vfsBefore.headerReads,
+            vfsAfter.sliceReads - vfsBefore.sliceReads,
+            vfsAfter.sliceSeekFallbacks - vfsBefore.sliceSeekFallbacks,
+            static_cast<double>(vfsAfter.sliceDrainedBytes - vfsBefore.sliceDrainedBytes) / 1024.0);
 
         const std::size_t chosenIdx = Core::SelectComplexionPoolIndex(
             detailSigs, normalSigs, effectiveBracket, defaultIdx, seed);
@@ -441,6 +496,90 @@ namespace MORWHA::Engine {
                 targetNpc->RemoveKeyword(rsvOldKw);
             }
         }
+    }
+
+    bool IsComplexionTextureCached(std::string_view rawTexPath) {
+        if (rawTexPath.empty()) {
+            return true;
+        }
+        const std::string vfsPath = BuildTextureVfsPath(rawTexPath);
+        if (vfsPath.empty()) {
+            return true;
+        }
+        std::lock_guard lock(ComplexionCacheMutex());
+        return ComplexionPathCache().contains(vfsPath);
+    }
+
+    void WarmComplexionTexture(std::string_view rawTexPath) {
+        if (rawTexPath.empty()) {
+            return;
+        }
+        (void)DecodeAndAnalyzeVfsTexture(rawTexPath, nullptr);
+    }
+
+    std::vector<std::string> CollectColdComplexionTexturePaths(
+        RE::TESRace* targetRace,
+        Foundation::Sex targetSex) {
+        std::vector<std::string> out;
+        const auto* faceRelated =
+            targetRace ? ResolveRaceFaceRelatedData(targetRace, targetSex) : nullptr;
+        if (!faceRelated) {
+            return out;
+        }
+
+        std::vector<RE::BGSTextureSet*> candidates;
+        if (faceRelated->defaultFaceDetailsTextureSet) {
+            candidates.push_back(faceRelated->defaultFaceDetailsTextureSet);
+        }
+        if (faceRelated->faceDetailsTextureSets) {
+            for (auto* tex : *faceRelated->faceDetailsTextureSets) {
+                if (!tex || tex->IsDeleted()) {
+                    continue;
+                }
+                if (std::ranges::find(candidates, tex) == candidates.end()) {
+                    candidates.push_back(tex);
+                }
+            }
+        }
+        if (candidates.size() <= 1u) {
+            return out;
+        }
+
+        auto pushIfCold = [&](const char* rawPath) {
+            if (!rawPath || rawPath[0] == '\0') {
+                return;
+            }
+            const std::string vfsPath = BuildTextureVfsPath(rawPath);
+            if (vfsPath.empty() || IsComplexionTextureCached(vfsPath)) {
+                return;
+            }
+            if (std::ranges::find(out, vfsPath) == out.end()) {
+                out.push_back(vfsPath);
+            }
+        };
+
+        for (const auto* cand : candidates) {
+            pushIfCold(cand->textures[RE::BSTextureSet::Textures::kDetailMap].textureName.c_str());
+        }
+
+        // Also warm distinct normals if candidates differ in normal map.
+        const std::string firstNorm = BuildTextureVfsPath(
+            candidates.front()->textures[RE::BSTextureSet::Textures::kNormal].textureName.c_str());
+        bool hasDistinctNormals = false;
+        for (std::size_t i = 1u; i < candidates.size(); ++i) {
+            const std::string candNorm = BuildTextureVfsPath(
+                candidates[i]->textures[RE::BSTextureSet::Textures::kNormal].textureName.c_str());
+            if (candNorm != firstNorm) {
+                hasDistinctNormals = true;
+                break;
+            }
+        }
+        if (hasDistinctNormals) {
+            for (const auto* cand : candidates) {
+                pushIfCold(cand->textures[RE::BSTextureSet::Textures::kNormal].textureName.c_str());
+            }
+        }
+        return out;
     }
 
 }  // namespace MORWHA::Engine

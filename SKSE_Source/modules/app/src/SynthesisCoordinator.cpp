@@ -4,6 +4,7 @@
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/engine/AdultMaturationBuilder.h"
 #include "morwha/engine/AgeProfileResolver.h"
+#include "morwha/engine/BackgroundPrewarmService.h"
 #include "morwha/engine/ChildRaceCatalog.h"
 #include "morwha/engine/ChimeraAccessoryCatalog.h"
 #include "morwha/engine/ChimeraEngineSupport.h"
@@ -22,6 +23,7 @@
 #include "morwha/engine/SkseSerializationCallbacks.h"
 #include "morwha/engine/TesNpcHydrator.h"
 #include "morwha/engine/TriProjectorCache.h"
+#include "morwha/engine/VfsAssetReader.h"
 #include "morwha/state/DynamicNpcRegistry.h"
 #include "morwha/state/MortalRequestJson.h"
 #include "morwha/state/MorwhaIniConfig.h"
@@ -484,6 +486,7 @@ namespace MORWHA::App {
         }
 
         ready_.store(true, std::memory_order_release);
+        Engine::BackgroundPrewarmService::GetSingleton().StartAtDataLoaded();
         MORWHA_LOG_INFO("SynthesisCoordinator: Ready (version={})", Engine::GetInstalledModVersion());
     }
 
@@ -624,6 +627,7 @@ namespace MORWHA::App {
         Foundation::FormRawId donorARefId,
         Foundation::FormRawId donorBRefId) {
         MortalSpawnOutcome outcome{};
+        const auto tPersistStart = std::chrono::steady_clock::now();
         State::DynamicNpcSpec stagedSpec = spec;
         stagedSpec.committed = false;
 
@@ -636,13 +640,17 @@ namespace MORWHA::App {
             return outcome;
         }
 
+        const auto tDpfStart = std::chrono::steady_clock::now();
         auto& dpf = Engine::DpfClient::GetSingleton();
         const auto slot = dpf.AcquireOrRecoverNpcSlot(stagedSpec.slotKey);
+        const double dpfMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tDpfStart).count();
         if (!slot || !slot->npc) {
             MORWHA_LOG_ERROR("PersistHydrateAndSpawn: Failed to reserve DPF slot for '{}'", stagedSpec.slotKey);
             return outcome;
         }
 
+        const auto tSaveStart = std::chrono::steady_clock::now();
         {
             std::lock_guard lock(registryMutex_);
             const bool duplicate = std::ranges::any_of(specs_, [&](const auto& existing) {
@@ -665,6 +673,8 @@ namespace MORWHA::App {
                 return outcome;
             }
         }
+        const double saveJsonMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tSaveStart).count();
 
         auto rollbackStagedSpec = [&]() {
             {
@@ -680,6 +690,7 @@ namespace MORWHA::App {
                 { stagedSpec.slotKey });
         };
 
+        const auto tHydrateStart = std::chrono::steady_clock::now();
         if (!Engine::HydrateTesNpc(slot->npc, stagedSpec, /*isMidSession=*/true)) {
             MORWHA_LOG_ERROR(
                 "PersistHydrateAndSpawn: Failed to hydrate new TESNPC {:08X} ('{}')",
@@ -688,10 +699,17 @@ namespace MORWHA::App {
             rollbackStagedSpec();
             return outcome;
         }
+        const double hydrateMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tHydrateStart).count();
         {
             std::lock_guard lock(registryMutex_);
             hydratedNpcToSlotKey_[slot->npc->GetFormID()] = stagedSpec.slotKey;
         }
+
+        const auto tEarStart = std::chrono::steady_clock::now();
+        auto earDeltas = ResolveSpecEarMorphDeltas(stagedSpec);
+        const double earDeltasMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tEarStart).count();
 
         Engine::Mortal3dSyncService::GetSingleton().RegisterHydratedNpc(
             slot->npc->GetFormID(),
@@ -705,16 +723,34 @@ namespace MORWHA::App {
             stagedSpec.tailColor,
             stagedSpec.hornColor,
             ResolveSpecEarHairTint(stagedSpec),
-            ResolveSpecEarMorphDeltas(stagedSpec));
+            std::move(earDeltas));
 
+        const auto tPlaceStart = std::chrono::steady_clock::now();
         RE::Actor* spawned = Engine::SpawnHydratedMortalAtAnchor(
             slot->npc, *slot, stagedSpec, anchor, stagedSpec.forcePersist, donorARefId, donorBRefId);
+        const double placeAtMeMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPlaceStart).count();
         if (!spawned) {
             rollbackStagedSpec();
             return outcome;
         }
 
+        const auto tSyncLiveStart = std::chrono::steady_clock::now();
         Engine::SyncLiveActorFromSpec(spawned, slot->npc, stagedSpec, /*refreshOutfit=*/false);
+        const double syncLiveMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tSyncLiveStart).count();
+        const double persistTotalMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPersistStart).count();
+        MORWHA_LOG_DEBUG(
+            "SpawnTiming[PersistHydrateAndSpawn]: key='{}' total={:.1f}ms (dpf={:.1f}, saveJson={:.1f}, hydrate={:.1f}, earDeltas={:.1f}, placeAtMe={:.1f}, syncLive={:.1f})",
+            stagedSpec.slotKey,
+            persistTotalMs,
+            dpfMs,
+            saveJsonMs,
+            hydrateMs,
+            earDeltasMs,
+            placeAtMeMs,
+            syncLiveMs);
 
         if (auto* console = RE::ConsoleLog::GetSingleton()) {
             console->Print(
@@ -743,6 +779,11 @@ namespace MORWHA::App {
                 request.anchor)) {
             return empty;
         }
+
+        const auto tSpawnStart = std::chrono::steady_clock::now();
+        const Engine::VfsReadCounters vfsBefore = Engine::SnapshotVfsReadCounters();
+        double extractDonorsMs = 0.0;
+        double buildSpecMs = 0.0;
 
         const auto settings = GetSettings();
         const bool wantChild = (request.ageBracket == Foundation::AgeBracket::Child);
@@ -783,14 +824,20 @@ namespace MORWHA::App {
             const std::string resolvedName = !request.displayName.empty()
                 ? request.displayName
                 : (wantChild ? "Child Mortal" : "Test Mortal");
+            const auto tBuildStart = std::chrono::steady_clock::now();
             specOpt = Engine::BuildZeroDonorSpec(
                 slotKey, resolvedName, targetRace, targetSex, reservedSeed, settings, request.ageBracket);
+            buildSpecMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tBuildStart).count();
         } else if (request.donorMode == Foundation::DonorMode::OneDonorRelative) {
             if (!request.donorA) {
                 MORWHA_LOG_ERROR("SpawnMortal(OneDonor): donorA is null");
                 return empty;
             }
+            const auto tDonorStart = std::chrono::steady_clock::now();
             const auto donorOpt = ExtractDonorFromForm(request.donorA);
+            extractDonorsMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tDonorStart).count();
             if (!donorOpt) {
                 MORWHA_LOG_ERROR(
                     "SpawnMortal(OneDonor): Failed to extract phenotype from donor {:08X}",
@@ -836,6 +883,7 @@ namespace MORWHA::App {
             const std::string resolvedName = !request.displayName.empty()
                 ? request.displayName
                 : (wantChild ? "Relative Child" : "Relative Mortal");
+            const auto tBuildStart = std::chrono::steady_clock::now();
             specOpt = Engine::BuildOneDonorRelativeSpec(
                 slotKey,
                 resolvedName,
@@ -845,6 +893,8 @@ namespace MORWHA::App {
                 reservedSeed,
                 settings,
                 request.ageBracket);
+            buildSpecMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tBuildStart).count();
             if (specOpt) {
                 PopulateDonorProvenanceFromForm(
                     request.donorA, *donorOpt, specOpt->donorARef, specOpt->donorASlotKey, donorARefId);
@@ -871,8 +921,11 @@ namespace MORWHA::App {
                 MORWHA_LOG_ERROR("SpawnMortal(TwoDonor): Requires two distinct non-null parent forms");
                 return empty;
             }
+            const auto tDonorStart = std::chrono::steady_clock::now();
             const auto donorAOpt = ExtractDonorFromForm(request.donorA);
             const auto donorBOpt = ExtractDonorFromForm(request.donorB);
+            extractDonorsMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tDonorStart).count();
             if (!donorAOpt || !donorBOpt) {
                 MORWHA_LOG_ERROR(
                     "SpawnMortal(TwoDonor): Failed to extract donor phenotypes (donorA={}, donorB={})",
@@ -930,6 +983,7 @@ namespace MORWHA::App {
             const std::string resolvedName = !request.displayName.empty()
                 ? request.displayName
                 : (wantChild ? "Offspring Child" : "Offspring Mortal");
+            const auto tBuildStart = std::chrono::steady_clock::now();
             specOpt = Engine::BuildTwoDonorOffspringSpec(
                 slotKey,
                 resolvedName,
@@ -941,6 +995,8 @@ namespace MORWHA::App {
                 reservedSeed,
                 settings,
                 request.ageBracket);
+            buildSpecMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tBuildStart).count();
             if (specOpt) {
                 PopulateDonorProvenanceFromForm(
                     request.donorA, *donorAOpt, specOpt->donorARef, specOpt->donorASlotKey, donorARefId);
@@ -978,7 +1034,29 @@ namespace MORWHA::App {
         specOpt->forcePersist = request.forcePersist;
         ApplyMortalOverridesToSpec(*specOpt, request.archetype, request.ai, request.stats);
 
-        return PersistHydrateAndSpawn(*specOpt, targetRace, request.anchor, donorARefId, donorBRefId);
+        const auto tPersistCallStart = std::chrono::steady_clock::now();
+        auto outcome = PersistHydrateAndSpawn(*specOpt, targetRace, request.anchor, donorARefId, donorBRefId);
+        const auto tSpawnEnd = std::chrono::steady_clock::now();
+        const double persistSpawnMs =
+            std::chrono::duration<double, std::milli>(tSpawnEnd - tPersistCallStart).count();
+        const double spawnTotalMs =
+            std::chrono::duration<double, std::milli>(tSpawnEnd - tSpawnStart).count();
+        const Engine::VfsReadCounters vfsAfter = Engine::SnapshotVfsReadCounters();
+        MORWHA_LOG_INFO(
+            "SpawnTiming[SpawnMortal]: key='{}' mode={} age={} total={:.1f}ms (extractDonors={:.1f}, buildSpec={:.1f}, persistSpawn={:.1f}, vfs=[full={}, hdr={}, slice={}, bsaDrains={}, drainedKB={:.1f}])",
+            specOpt->slotKey,
+            static_cast<unsigned>(request.donorMode),
+            static_cast<unsigned>(specOpt->ageBracket),
+            spawnTotalMs,
+            extractDonorsMs,
+            buildSpecMs,
+            persistSpawnMs,
+            vfsAfter.fullReads - vfsBefore.fullReads,
+            vfsAfter.headerReads - vfsBefore.headerReads,
+            vfsAfter.sliceReads - vfsBefore.sliceReads,
+            vfsAfter.sliceSeekFallbacks - vfsBefore.sliceSeekFallbacks,
+            static_cast<double>(vfsAfter.sliceDrainedBytes - vfsBefore.sliceDrainedBytes) / 1024.0);
+        return outcome;
     }
 
     bool SynthesisCoordinator::UpdateMortal(

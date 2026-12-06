@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -86,6 +87,14 @@ namespace MORWHA::Engine {
             const RE::TESRace* race,
             Foundation::Sex sex,
             Foundation::TopologyPool topology) const noexcept;
+
+        /// Visits every indexed (race, sex, topology, pool) pair (read-only; main thread after BuildIndex).
+        void ForEachIndexedPool(
+            const std::function<void(
+                const RE::TESRace* race,
+                Foundation::Sex sex,
+                Foundation::TopologyPool topology,
+                const RaceSexHeadPartPool& pool)>& visitor) const;
 
         [[nodiscard]] bool IsPartInIndexedPool(
             const RE::BGSHeadPart* hp,

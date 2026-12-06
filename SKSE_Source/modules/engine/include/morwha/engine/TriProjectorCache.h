@@ -3,11 +3,14 @@
 #include "morwha/core/MorwhaCore.h"
 #include "morwha/foundation/DomainTypes.h"
 #include "morwha/foundation/StrongIds.h"
+#include "morwha/state/EyeIrisCache.h"
 
 #include <RE/T/TESRace.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -59,10 +62,122 @@ namespace MORWHA::Engine {
         Core::Float3 restRightEyeCenter{ 2.42f, 7.35f, 2.76f };
     };
 
+    /// Pure-C++ snapshot of an eye BGSHeadPart for background worker warmup (zero RE::TES* pointers).
+    struct EyePartWarmDesc {
+        std::uint32_t partFormId{ 0u };
+        std::string modelVfsPath{};
+        std::string diffuseTexPath{};
+    };
+
+    /// Pure-C++ snapshot of a (race, sex, topology) TRI/NIF bundle for background worker warmup.
+    struct RaceBasisWarmDesc {
+        struct EyeTriCandidate {
+            std::string chargenPath{};
+            std::string racePath{};
+            std::string defaultPath{};
+            std::string modelPath{};
+        };
+        struct MouthTriCandidate {
+            std::string chargenPath{};
+            std::string racePath{};
+            std::string defaultPath{};
+        };
+
+        std::uint32_t raceFormId{ 0u };
+        Foundation::Sex sex{ Foundation::Sex::Female };
+        Foundation::TopologyPool topology{ Foundation::TopologyPool::Vanilla };
+        std::string primaryEdid{};
+        std::string fallbackEdid{};
+        std::string facePartEdid{};
+        std::string headModelPath{};
+        std::string chargenPath{};
+        std::string racePath{};
+        std::string defaultPath{};
+        std::vector<EyeTriCandidate> eyeCandidates{};
+        std::vector<MouthTriCandidate> mouthCandidates{};
+        std::vector<std::string> restEyeModelPaths{};
+        bool buildTargetContext{ false };
+        std::vector<Foundation::FaceMorphVector> anchorPool{};
+
+        [[nodiscard]] bool IsValid() const noexcept {
+            return raceFormId != 0u && !chargenPath.empty();
+        }
+    };
+
+    /// Pure-C++ snapshot of a static donor's FaceGeom .nif for background worker warmup.
+    struct DonorNifWarmDesc {
+        std::uint32_t rootNpcFormId{ 0u };
+        std::string faceGeomPath{};
+        std::string prefFacePartEdid{};
+    };
+
     class TriProjectorCache {
     public:
         static TriProjectorCache& GetSingleton() noexcept;
 
+        // ---------------------------------------------------------------------
+        // Disk cache lifecycle (thread-safe; designed for background worker)
+        // ---------------------------------------------------------------------
+        std::size_t LoadEyeIrisDiskCache(
+            const std::filesystem::path& filePath = std::filesystem::path(State::kDefaultEyeIrisCachePath));
+
+        bool SaveEyeIrisDiskCacheIfDirty(
+            const std::filesystem::path& filePath = std::filesystem::path(State::kDefaultEyeIrisCachePath));
+
+        // ---------------------------------------------------------------------
+        // Main-thread descriptor snapshots (zero VFS I/O, zero Core compute)
+        // ---------------------------------------------------------------------
+        [[nodiscard]] static EyePartWarmDesc SnapshotEyePartWarmDesc(
+            const RE::BGSHeadPart* eyePart);
+
+        [[nodiscard]] static RaceBasisWarmDesc SnapshotRaceBasisWarmDesc(
+            RE::TESRace* race,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology,
+            bool includeAnchorPool);
+
+        [[nodiscard]] static DonorNifWarmDesc SnapshotDonorNifWarmDesc(
+            RE::TESNPC* rootFaceNpc);
+
+        // ---------------------------------------------------------------------
+        // Read-only cache probes (microsecond lock, zero VFS/Core work)
+        // ---------------------------------------------------------------------
+        [[nodiscard]] bool IsEyeHeadPartCached(std::uint32_t partFormId) const;
+        [[nodiscard]] bool IsCanonicalTriAssetCached(
+            std::uint32_t raceFormId,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology) const;
+        [[nodiscard]] bool IsTargetContextCached(
+            std::uint32_t raceFormId,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology) const;
+        [[nodiscard]] bool IsDonorBaselineCached(
+            std::uint32_t targetRaceFormId,
+            Foundation::Sex targetSex,
+            Foundation::TopologyPool targetTopology,
+            std::uint32_t donorRaceFormId,
+            Foundation::Sex donorSex,
+            Foundation::TopologyPool donorTopology) const;
+        [[nodiscard]] bool IsNpcNifSceneCached(std::uint32_t rootNpcFormId) const;
+
+        // ---------------------------------------------------------------------
+        // Pure-descriptor background warmup API (zero RE::TES* access)
+        // ---------------------------------------------------------------------
+        [[nodiscard]] Core::EyeSample WarmEyePartDesc(const EyePartWarmDesc& desc);
+        void WarmCanonicalTriAssetDesc(const RaceBasisWarmDesc& desc);
+        void WarmTargetContextDesc(const RaceBasisWarmDesc& desc);
+        [[nodiscard]] Core::ExtractedHeadScene WarmDonorNifDesc(const DonorNifWarmDesc& desc);
+        void WarmDonorWithTargetDesc(
+            const DonorNifWarmDesc* optionalNifDesc,
+            const EyePartWarmDesc* optionalEyePartDesc,
+            const RaceBasisWarmDesc* optionalTargetDesc,
+            const RaceBasisWarmDesc* optionalDonorPrefDesc,
+            const RaceBasisWarmDesc* optionalDonorAltDesc,
+            std::uint32_t knownHeadVertexCount = 0u);
+
+        // ---------------------------------------------------------------------
+        // Main synthesis API (thread-safe; never holds mutex across I/O/compute)
+        // ---------------------------------------------------------------------
         [[nodiscard]] DonorGeometryBundle ExtractDonorGeometryAndIris(
             RE::Actor* optionalActor,
             RE::TESNPC* rootFaceNpc,
@@ -152,46 +267,58 @@ namespace MORWHA::Engine {
 
         TriProjectorCache() = default;
 
-        [[nodiscard]] const Core::OpaqueTriAsset* GetOrLoadTriLocked(std::string_view vfsPath);
+        [[nodiscard]] const Core::OpaqueTriAsset* GetOrLoadTri(std::string_view vfsPath);
 
-        [[nodiscard]] EyeNifMetadata GetOrParseEyeNifMetadataLocked(std::string_view modelPath);
+        [[nodiscard]] EyeNifMetadata GetOrParseEyeNifMetadata(std::string_view modelPath);
 
-        [[nodiscard]] Foundation::TopologyPool SelectDonorTopologyForVertexCountLocked(
+        [[nodiscard]] Foundation::TopologyPool SelectDonorTopologyForVertexCount(
             RE::TESRace* donorRace,
             Foundation::Sex donorSex,
             std::uint32_t sourceVertexCount);
 
-        [[nodiscard]] const Core::OpaqueRaceRig* GetOrBuildBasisLocked(
-            const RE::BGSHeadPart* facePart,
-            const RE::TESRace* race,
-            Foundation::Sex sex);
+        [[nodiscard]] const Core::OpaqueRaceRig* GetOrBuildBasisFromDesc(
+            const RaceBasisWarmDesc& desc,
+            const Core::OpaqueTriAsset*& outChargenTri,
+            const Core::OpaqueTriAsset*& outEyeChargenTri);
 
-        [[nodiscard]] Core::Float3 GetCanonicalRestEyeCenterLocked(
-            RE::TESRace* race,
-            Foundation::Sex sex);
+        [[nodiscard]] Core::Float3 GetCanonicalRestEyeCenterFromPaths(
+            std::uint32_t raceFormId,
+            Foundation::Sex sex,
+            const std::vector<std::string>& eyeModelPaths);
 
-        [[nodiscard]] const CanonicalTriAsset* GetOrBuildCanonicalTriAssetLocked(
+        [[nodiscard]] const CanonicalTriAsset* GetOrBuildCanonicalTriAssetFromDesc(
+            const RaceBasisWarmDesc& desc);
+
+        [[nodiscard]] const CanonicalTriAsset* GetOrBuildCanonicalTriAsset(
             RE::TESRace* race,
             Foundation::Sex sex,
             Foundation::TopologyPool topology);
 
-        [[nodiscard]] const TargetSynthesisContext* GetOrBuildTargetContextLocked(
+        [[nodiscard]] const TargetSynthesisContext* GetOrBuildTargetContextFromDesc(
+            const RaceBasisWarmDesc& desc);
+
+        [[nodiscard]] const TargetSynthesisContext* GetOrBuildTargetContext(
             RE::TESRace* targetRace,
             Foundation::Sex targetSex,
             Foundation::TopologyPool targetTopology);
 
-        [[nodiscard]] const Core::OpaqueDonorRig* GetOrBuildDonorBaselineLocked(
+        [[nodiscard]] const Core::OpaqueDonorRig* GetOrBuildDonorBaselineFromDescs(
+            const TargetSynthesisContext& targetCtx,
+            std::string_view targetKey,
+            const RaceBasisWarmDesc& donorDesc);
+
+        [[nodiscard]] const Core::OpaqueDonorRig* GetOrBuildDonorBaseline(
             const TargetSynthesisContext& targetCtx,
             std::string_view targetKey,
             RE::TESRace* donorRace,
             Foundation::Sex donorSex,
             Foundation::TopologyPool donorTopology);
 
-        [[nodiscard]] Core::EyeSample DecodeIrisTextureLocked(
+        [[nodiscard]] Core::EyeSample DecodeIrisTexture(
             std::string_view rawTexturePath,
             std::array<float, 2> uvCenter);
 
-        std::mutex mutex_{};
+        mutable std::mutex mutex_{};
         std::unordered_map<std::string, Core::TriAssetPtr> triCache_{};
         std::unordered_map<std::string, EyeNifMetadata> eyeNifMetadataCache_{};
         std::unordered_map<std::string, Core::RaceRigPtr> basisCache_{};
@@ -202,6 +329,9 @@ namespace MORWHA::Engine {
         std::unordered_map<std::uint32_t, Core::ExtractedHeadScene> npcNifSceneCache_{};
         std::unordered_map<std::string, Core::EyeSample> irisTextureCache_{};
         std::unordered_map<std::uint32_t, Core::EyeSample> headPartIrisCache_{};
+        std::unordered_map<std::string, State::EyeIrisCacheEntry> irisDiskCache_{};
+        bool irisDiskCacheLoaded_{ false };
+        bool irisDiskCacheDirty_{ false };
     };
 
 }  // namespace MORWHA::Engine

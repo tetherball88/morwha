@@ -14,11 +14,13 @@
 #include "morwha/engine/HeadPartPoolIndexer.h"
 #include "morwha/engine/TesNpcHydrator.h"
 #include "morwha/engine/TriProjectorCache.h"
+#include "morwha/engine/VfsAssetReader.h"
 #include "morwha/state/DynamicNpcRegistry.h"
 #include "morwha/state/FaceAnchorPreset.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -153,12 +155,29 @@ namespace MORWHA::Engine {
             bool smpLoaded,
             std::mt19937_64& rng) {
             if (!pooledEyes.empty()) {
+                const auto tEyeStart = std::chrono::steady_clock::now();
+                const VfsReadCounters vfsBefore = SnapshotVfsReadCounters();
                 auto& cache = TriProjectorCache::GetSingleton();
                 std::vector<Core::EyeSample> poolSigs;
                 poolSigs.reserve(pooledEyes.size());
                 for (const auto* cand : pooledEyes) {
                     poolSigs.push_back(cache.GetOrDecodeEyeHeadPartIris(cand));
                 }
+                const double eyeDecodeMs =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tEyeStart).count();
+                const VfsReadCounters vfsAfter = SnapshotVfsReadCounters();
+                MORWHA_LOG_DEBUG(
+                    "SpawnTiming[EyePool]: race={:08X} sex={} topo={} pool={} decode={:.1f}ms (full={}, hdr={}, slice={}, bsaDrains={}, drainedKB={:.1f})",
+                    targetRace ? targetRace->GetFormID() : 0u,
+                    static_cast<unsigned>(targetSex),
+                    static_cast<unsigned>(topology),
+                    pooledEyes.size(),
+                    eyeDecodeMs,
+                    vfsAfter.fullReads - vfsBefore.fullReads,
+                    vfsAfter.headerReads - vfsBefore.headerReads,
+                    vfsAfter.sliceReads - vfsBefore.sliceReads,
+                    vfsAfter.sliceSeekFallbacks - vfsBefore.sliceSeekFallbacks,
+                    static_cast<double>(vfsAfter.sliceDrainedBytes - vfsBefore.sliceDrainedBytes) / 1024.0);
 
                 const std::uint64_t choiceRoll = rng();
                 if (const auto chosenIdx = Core::SelectEyePoolIndex(
@@ -386,6 +405,12 @@ namespace MORWHA::Engine {
             Foundation::AgeBracket requestedAgeBracket,
             bool preferOtherParentEyes,
             bool preferOtherParentBrows) {
+            const auto tAssembleStart = std::chrono::steady_clock::now();
+            double orbitalMs = 0.0;
+            double childDefaultsMs = 0.0;
+            double eyeSelectMs = 0.0;
+            double ageProfileMs = 0.0;
+
             const bool smpLoaded = DpfClient::GetSingleton().IsSmpLoaded();
 
             const auto effectiveAge =
@@ -431,6 +456,7 @@ namespace MORWHA::Engine {
                         targetRace, targetSex, faceRelated, 2u, optionalSecondRaceForNoseEyes, false);
                     const auto allowedMouthForTarget = CollectAllowedMorphPresets(
                         targetRace, targetSex, faceRelated, 3u, nullptr, false);
+                    const auto tOrbStart = std::chrono::steady_clock::now();
                     TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
                         targetRace,
                         targetSex,
@@ -439,6 +465,8 @@ namespace MORWHA::Engine {
                         allowedEyesForTarget,
                         allowedMouthForTarget,
                         isChildSpec);
+                    orbitalMs =
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tOrbStart).count();
                 }
             }
 
@@ -447,7 +475,10 @@ namespace MORWHA::Engine {
                 spec.voiceTypeRef = MakePluginFormRef(targetRace->defaultVoiceTypes[sexIdx]);
             }
             if (isChildSpec) {
+                const auto tChildStart = std::chrono::steady_clock::now();
                 ApplyVanillaChildDefaultsToSpec(spec);
+                childDefaultsMs =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tChildStart).count();
             } else {
                 spec.npcClassRef = State::PluginFormRef{ "Skyrim.esm", kCitizenClassFormId };
                 spec.defaultOutfitRef = State::PluginFormRef{ "Skyrim.esm", kFarmClothesOutfitFormId };
@@ -518,19 +549,24 @@ namespace MORWHA::Engine {
             appendChosenPart(mouthPart);
 
             static const std::vector<RE::BGSHeadPart*> kEmptyPartPool{};
-            appendChosenPart(Detail::SelectEyeHeadPartForRace(
-                targetRace,
-                faceRelated,
-                targetSex,
-                chosenTopology,
-                presetNpc,
-                targetIris,
-                settings.allowSupernaturalEyes,
-                inheritedDarkSclera,
-                /*preferSlitPupil=*/false,
-                optionalOtherParentRaceForEyes,
-                rng,
-                preferOtherParentEyes));
+            {
+                const auto tEyeSelStart = std::chrono::steady_clock::now();
+                appendChosenPart(Detail::SelectEyeHeadPartForRace(
+                    targetRace,
+                    faceRelated,
+                    targetSex,
+                    chosenTopology,
+                    presetNpc,
+                    targetIris,
+                    settings.allowSupernaturalEyes,
+                    inheritedDarkSclera,
+                    /*preferSlitPupil=*/false,
+                    optionalOtherParentRaceForEyes,
+                    rng,
+                    preferOtherParentEyes));
+                eyeSelectMs =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tEyeSelStart).count();
+            }
             appendChosenPart(pickFromVec(
                 pool ? pool->hairs : kEmptyPartPool,
                 RE::BGSHeadPart::HeadPartType::kHair,
@@ -659,7 +695,26 @@ namespace MORWHA::Engine {
             spec.weight = std::clamp(weight, 0.0f, 100.0f);
             spec.height = std::clamp(height, 0.25f, 2.5f);
 
-            ApplyAgeProfileToSpec(spec, targetRace, faceRelated, requestedAgeBracket);
+            {
+                const auto tAgeStart = std::chrono::steady_clock::now();
+                ApplyAgeProfileToSpec(spec, targetRace, faceRelated, requestedAgeBracket);
+                ageProfileMs =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tAgeStart).count();
+            }
+
+            const double assembleTotalMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tAssembleStart).count();
+            MORWHA_LOG_DEBUG(
+                "SpawnTiming[AssembleSpec]: key='{}' race={:08X} sex={} topo={} total={:.1f}ms (orbital={:.1f}, childDefaults={:.1f}, eyeSelect={:.1f}, ageProfile={:.1f})",
+                spec.slotKey,
+                targetRace ? targetRace->GetFormID() : 0u,
+                static_cast<unsigned>(targetSex),
+                static_cast<unsigned>(chosenTopology),
+                assembleTotalMs,
+                orbitalMs,
+                childDefaultsMs,
+                eyeSelectMs,
+                ageProfileMs);
 
             std::string err;
             if (!State::ValidateDynamicNpcSpec(spec, &err)) {

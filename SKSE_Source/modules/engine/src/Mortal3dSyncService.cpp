@@ -499,6 +499,7 @@ namespace MORWHA::Engine {
                     (root3D != nullptr) ? actorPtr->GetFaceNodeSkinned() : nullptr;
 
                 if (root3D != nullptr && faceNode != nullptr && !actorPtr->IsOnMount()) {
+                    const auto tSyncStart = std::chrono::steady_clock::now();
                     applyingSync_.store(true, std::memory_order_release);
                     if (npc->race && IsEffectiveChildRace(npc->race)) {
                         if (!npc->race->data.flags.all(RE::RACE_DATA::Flag::kChild)) {
@@ -610,11 +611,14 @@ namespace MORWHA::Engine {
                         }
                     }
 
+                    const double syncMs =
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tSyncStart).count();
                     MORWHA_LOG_INFO(
-                        "Mortal3dSyncService: Synced 3D hair & skin shaders for actor {:08X} (base {:08X}, key '{}')",
+                        "Mortal3dSyncService: Synced 3D hair & skin shaders for actor {:08X} (base {:08X}, key '{}', elapsed={:.1f}ms)",
                         actorPtr->GetFormID(),
                         npc->GetFormID(),
-                        entryOpt->slotKey);
+                        entryOpt->slotKey,
+                        syncMs);
                 } else {
                     if (!gamePaused) {
                         if (item.retriesRemaining > 0) {

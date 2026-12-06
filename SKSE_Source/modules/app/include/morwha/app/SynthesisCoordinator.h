@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -60,6 +61,10 @@ namespace MORWHA::App {
 
         [[nodiscard]] MortalSpawnOutcome SpawnMortal(const MortalSpawnRequest& request);
 
+        [[nodiscard]] bool SpawnMortalAsync(
+            const MortalSpawnRequest& request,
+            std::function<void(MortalSpawnOutcome)> onComplete);
+
         [[nodiscard]] bool UpdateMortal(
             RE::Actor* targetActor,
             const MortalUpdateRequest& request);
@@ -67,6 +72,11 @@ namespace MORWHA::App {
         [[nodiscard]] RE::Actor* SpawnMortalJson(
             RE::Actor* anchor,
             std::string_view optionsJson);
+
+        [[nodiscard]] bool SpawnMortalJsonAsync(
+            RE::Actor* anchor,
+            std::string_view optionsJson,
+            std::function<void(MortalSpawnOutcome)> onComplete);
 
         [[nodiscard]] bool UpdateMortalJson(
             RE::Actor* targetActor,
@@ -78,10 +88,20 @@ namespace MORWHA::App {
 
         [[nodiscard]] MortalSpawnOutcome GrowUpMortal(const MortalGrowUpRequest& request);
 
+        [[nodiscard]] bool GrowUpMortalAsync(
+            const MortalGrowUpRequest& request,
+            std::function<void(MortalSpawnOutcome)> onComplete);
+
         [[nodiscard]] RE::Actor* GrowUpMortalJson(
             RE::Actor* childActor,
             RE::Actor* anchor,
             std::string_view optionsJson);
+
+        [[nodiscard]] bool GrowUpMortalJsonAsync(
+            RE::Actor* childActor,
+            RE::Actor* anchor,
+            std::string_view optionsJson,
+            std::function<void(MortalSpawnOutcome)> onComplete);
 
         [[nodiscard]] std::optional<Engine::ResolvedEngineHeritage> QueryMortalHeritage(
             RE::TESForm* targetActorOrBaseNpc) const;

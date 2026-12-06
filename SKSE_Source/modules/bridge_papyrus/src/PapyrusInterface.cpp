@@ -2,6 +2,9 @@
 
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/engine/EngineLogging.h"
+#include "morwha/state/SessionEpoch.h"
+
+#include <RE/N/NativeLatentFunction.h>
 
 #include <cctype>
 #include <string>
@@ -13,6 +16,60 @@ namespace MORWHA::Bridge::Papyrus {
 
         constexpr const char* kScriptClassName = "MORWHA";
 
+        // Local wrapper around RE::BSScript::NativeFunction because CommonLibVR's
+        // NativeLatentFunction.h:31 omits `{}` on `GetRawType<latentR>{}()`.
+        template <class LatentR, class... Args>
+        class LatentNativeFunction final
+            : public RE::BSScript::NativeFunction<
+                  true,
+                  bool(RE::BSScript::Internal::VirtualMachine*, RE::VMStackID, RE::StaticFunctionTag*, Args...),
+                  bool,
+                  RE::StaticFunctionTag*,
+                  Args...> {
+        public:
+            using Super = RE::BSScript::NativeFunction<
+                true,
+                bool(RE::BSScript::Internal::VirtualMachine*, RE::VMStackID, RE::StaticFunctionTag*, Args...),
+                bool,
+                RE::StaticFunctionTag*,
+                Args...>;
+
+            LatentNativeFunction(
+                std::string_view fnName,
+                std::string_view className,
+                typename Super::function_type callback)
+                : Super(fnName, className, callback) {
+                this->_retType = RE::BSScript::GetRawType<LatentR>{}();
+                this->_isLatent = true;
+            }
+        };
+
+        template <class LatentR, class... Args>
+        void BindLatentFunction(
+            RE::BSScript::IVirtualMachine* vm,
+            std::string_view fnName,
+            std::string_view className,
+            bool (*callback)(
+                RE::BSScript::Internal::VirtualMachine*,
+                RE::VMStackID,
+                RE::StaticFunctionTag*,
+                Args...)) {
+            vm->BindNativeMethod(
+                new LatentNativeFunction<LatentR, Args...>(fnName, className, callback));
+        }
+
+        auto MakeLatentActorCallback(RE::VMStackID stackId, State::SessionEpoch epoch) {
+            return [stackId, epoch](App::MortalSpawnOutcome outcome) {
+                if (!State::IsSessionEpochCurrent(epoch)) {
+                    return;
+                }
+                if (auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+                    vm && vm->IsWaitingOnLatent(stackId)) {
+                    vm->ReturnLatentResult<RE::Actor*>(stackId, outcome.actor);
+                }
+            };
+        }
+
         std::string GetVersion(RE::StaticFunctionTag*) {
             return App::SynthesisCoordinator::GetSingleton().GetVersion();
         }
@@ -21,7 +78,9 @@ namespace MORWHA::Bridge::Papyrus {
             return App::SynthesisCoordinator::GetSingleton().IsReady();
         }
 
-        RE::Actor* SpawnTestMortal(
+        bool SpawnTestMortal(
+            RE::BSScript::Internal::VirtualMachine*,
+            RE::VMStackID stackId,
             RE::StaticFunctionTag*,
             RE::Actor* anchor,
             RE::TESRace* race,
@@ -34,10 +93,14 @@ namespace MORWHA::Bridge::Papyrus {
             req.sexInt = (sex == 0) ? 0 : 1;
             req.displayName = name.c_str() ? std::string(name.c_str()) : std::string{};
             req.slotKeyPrefix = "test_mortal";
-            return App::SynthesisCoordinator::GetSingleton().SpawnMortal(req).actor;
+            const auto epoch = State::GetSessionEpoch();
+            return App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                req, MakeLatentActorCallback(stackId, epoch));
         }
 
-        RE::Actor* SpawnRelativeMortal(
+        bool SpawnRelativeMortal(
+            RE::BSScript::Internal::VirtualMachine*,
+            RE::VMStackID stackId,
             RE::StaticFunctionTag*,
             RE::Actor* anchor,
             RE::Actor* donor,
@@ -52,10 +115,14 @@ namespace MORWHA::Bridge::Papyrus {
             req.sexInt = sex;
             req.displayName = name.c_str() ? std::string(name.c_str()) : std::string{};
             req.slotKeyPrefix = "relative_mortal";
-            return App::SynthesisCoordinator::GetSingleton().SpawnMortal(req).actor;
+            const auto epoch = State::GetSessionEpoch();
+            return App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                req, MakeLatentActorCallback(stackId, epoch));
         }
 
-        RE::Actor* SpawnOffspringMortal(
+        bool SpawnOffspringMortal(
+            RE::BSScript::Internal::VirtualMachine*,
+            RE::VMStackID stackId,
             RE::StaticFunctionTag*,
             RE::Actor* anchor,
             RE::Actor* parentA,
@@ -72,7 +139,9 @@ namespace MORWHA::Bridge::Papyrus {
             req.sexInt = sex;
             req.displayName = name.c_str() ? std::string(name.c_str()) : std::string{};
             req.slotKeyPrefix = "offspring_mortal";
-            return App::SynthesisCoordinator::GetSingleton().SpawnMortal(req).actor;
+            const auto epoch = State::GetSessionEpoch();
+            return App::SynthesisCoordinator::GetSingleton().SpawnMortalAsync(
+                req, MakeLatentActorCallback(stackId, epoch));
         }
 
         bool RerollMortal(
@@ -91,13 +160,17 @@ namespace MORWHA::Bridge::Papyrus {
             return App::SynthesisCoordinator::GetSingleton().RerollMortal(targetActor, req);
         }
 
-        RE::Actor* SpawnMortalJson(
+        bool SpawnMortalJson(
+            RE::BSScript::Internal::VirtualMachine*,
+            RE::VMStackID stackId,
             RE::StaticFunctionTag*,
             RE::Actor* anchor,
             RE::BSFixedString optionsJson) {
-            return App::SynthesisCoordinator::GetSingleton().SpawnMortalJson(
+            const auto epoch = State::GetSessionEpoch();
+            return App::SynthesisCoordinator::GetSingleton().SpawnMortalJsonAsync(
                 anchor,
-                optionsJson.c_str() ? std::string_view(optionsJson.c_str()) : std::string_view{});
+                optionsJson.c_str() ? std::string_view(optionsJson.c_str()) : std::string_view{},
+                MakeLatentActorCallback(stackId, epoch));
         }
 
         bool UpdateMortalJson(
@@ -109,7 +182,9 @@ namespace MORWHA::Bridge::Papyrus {
                 patchJson.c_str() ? std::string_view(patchJson.c_str()) : std::string_view{});
         }
 
-        RE::Actor* GrowUpMortal(
+        bool GrowUpMortal(
+            RE::BSScript::Internal::VirtualMachine*,
+            RE::VMStackID stackId,
             RE::StaticFunctionTag*,
             RE::Actor* childActor,
             RE::Actor* anchor,
@@ -142,7 +217,7 @@ namespace MORWHA::Bridge::Papyrus {
                     age = Foundation::AgeBracket::Elder;
                 } else if (eqCi(rawAge, "Child") || eqCi(rawAge, "kid")) {
                     MORWHA_LOG_ERROR("MORWHA.GrowUpMortal: Target ageBracket cannot be Child");
-                    return nullptr;
+                    return false;
                 }
             }
 
@@ -153,18 +228,24 @@ namespace MORWHA::Bridge::Papyrus {
             req.parentB = parentB;
             req.ageBracket = age;
             req.replaceChild = replaceChild;
-            return App::SynthesisCoordinator::GetSingleton().GrowUpMortal(req).actor;
+            const auto epoch = State::GetSessionEpoch();
+            return App::SynthesisCoordinator::GetSingleton().GrowUpMortalAsync(
+                req, MakeLatentActorCallback(stackId, epoch));
         }
 
-        RE::Actor* GrowUpMortalJson(
+        bool GrowUpMortalJson(
+            RE::BSScript::Internal::VirtualMachine*,
+            RE::VMStackID stackId,
             RE::StaticFunctionTag*,
             RE::Actor* childActor,
             RE::Actor* anchor,
             RE::BSFixedString optionsJson) {
-            return App::SynthesisCoordinator::GetSingleton().GrowUpMortalJson(
+            const auto epoch = State::GetSessionEpoch();
+            return App::SynthesisCoordinator::GetSingleton().GrowUpMortalJsonAsync(
                 childActor,
                 anchor,
-                optionsJson.c_str() ? std::string_view(optionsJson.c_str()) : std::string_view{});
+                optionsJson.c_str() ? std::string_view(optionsJson.c_str()) : std::string_view{},
+                MakeLatentActorCallback(stackId, epoch));
         }
 
         std::string GetMortalHeritageJson(
@@ -183,17 +264,17 @@ namespace MORWHA::Bridge::Papyrus {
 
         vm->RegisterFunction("GetVersion", kScriptClassName, GetVersion, true);
         vm->RegisterFunction("IsReady", kScriptClassName, IsReady, true);
-        vm->RegisterFunction("SpawnTestMortal", kScriptClassName, SpawnTestMortal, false);
-        vm->RegisterFunction("SpawnRelativeMortal", kScriptClassName, SpawnRelativeMortal, false);
-        vm->RegisterFunction("SpawnOffspringMortal", kScriptClassName, SpawnOffspringMortal, false);
+        BindLatentFunction<RE::Actor*>(vm, "SpawnTestMortal", kScriptClassName, SpawnTestMortal);
+        BindLatentFunction<RE::Actor*>(vm, "SpawnRelativeMortal", kScriptClassName, SpawnRelativeMortal);
+        BindLatentFunction<RE::Actor*>(vm, "SpawnOffspringMortal", kScriptClassName, SpawnOffspringMortal);
         vm->RegisterFunction("RerollMortal", kScriptClassName, RerollMortal, false);
-        vm->RegisterFunction("SpawnMortalJson", kScriptClassName, SpawnMortalJson, false);
+        BindLatentFunction<RE::Actor*>(vm, "SpawnMortalJson", kScriptClassName, SpawnMortalJson);
         vm->RegisterFunction("UpdateMortalJson", kScriptClassName, UpdateMortalJson, false);
-        vm->RegisterFunction("GrowUpMortal", kScriptClassName, GrowUpMortal, false);
-        vm->RegisterFunction("GrowUpMortalJson", kScriptClassName, GrowUpMortalJson, false);
+        BindLatentFunction<RE::Actor*>(vm, "GrowUpMortal", kScriptClassName, GrowUpMortal);
+        BindLatentFunction<RE::Actor*>(vm, "GrowUpMortalJson", kScriptClassName, GrowUpMortalJson);
         vm->RegisterFunction("GetMortalHeritageJson", kScriptClassName, GetMortalHeritageJson, false);
 
-        MORWHA_LOG_INFO("Registered MORWHA Papyrus native functions");
+        MORWHA_LOG_INFO("Registered MORWHA Papyrus native functions (latent async spawn/grow enabled)");
         return true;
     }
 
