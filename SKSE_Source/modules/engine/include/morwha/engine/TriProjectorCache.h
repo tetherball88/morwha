@@ -98,6 +98,7 @@ namespace MORWHA::Engine {
         std::vector<std::string> restEyeModelPaths{};
         bool buildTargetContext{ false };
         std::vector<Foundation::FaceMorphVector> anchorPool{};
+        std::vector<Foundation::FaceMorphVector> childNativeAnchorPool{};
 
         [[nodiscard]] bool IsValid() const noexcept {
             return raceFormId != 0u && !chargenPath.empty();
@@ -235,6 +236,11 @@ namespace MORWHA::Engine {
             Foundation::Sex sex,
             Foundation::TopologyPool topology,
             Foundation::Seed64 seed);
+
+        [[nodiscard]] Core::JuvenileHeadRigKind GetJuvenileHeadRigKind(
+            RE::TESRace* race,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology);
 
         [[nodiscard]] std::vector<float> ComputeSpecJuvenileMouthNeutralizationDeltas(
             RE::TESRace* targetRace,

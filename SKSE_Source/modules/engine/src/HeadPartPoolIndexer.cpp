@@ -1253,6 +1253,7 @@ namespace MORWHA::Engine {
     void HeadPartPoolIndexer::BuildIndex(bool smpLoaded) {
         pools_.clear();
         nativeMorphPresets_.clear();
+        childNativeMorphSamples_.clear();
         humanoidChargenTris_.clear();
         highPolyHeadAvailable_ = false;
         built_ = false;
@@ -1289,11 +1290,37 @@ namespace MORWHA::Engine {
                  IsAuthoritativeForMorphHarvest(overrideFile, npc->race))) {
                 const auto npcSex =
                     (npc->GetSex() == RE::SEX::kFemale) ? Foundation::Sex::Female : Foundation::Sex::Male;
-                auto& slots = nativeMorphPresets_[MakeRaceSexKey(npc->race, npcSex)];
+                const std::uint64_t raceSexKey = MakeRaceSexKey(npc->race, npcSex);
+                auto& slots = nativeMorphPresets_[raceSexKey];
                 for (const std::size_t slot : { std::size_t{ 0 }, std::size_t{ 2 }, std::size_t{ 3 } }) {
                     const std::int32_t v = npc->faceData->parts[slot];
                     if (v >= 0 && v < 128) {
                         slots[slot].push_back(v);
+                    }
+                }
+                if (IsEffectiveChildRace(npc->race)) {
+                    Foundation::FaceMorphVector sample{};
+                    sample.parts[static_cast<std::size_t>(Foundation::FacePartSlot::Unknown)] =
+                        Foundation::kUnusedFacePartPreset;
+                    bool allFinite = true;
+                    float maxAbs = 0.0f;
+                    for (std::size_t m = 0u; m + 1u < Foundation::kVanillaFaceMorphCount; ++m) {
+                        const float mv = npc->faceData->morphs[m];
+                        if (!std::isfinite(mv)) {
+                            allFinite = false;
+                            break;
+                        }
+                        maxAbs = (std::max)(maxAbs, std::fabs(mv));
+                        sample.morphs[m] = std::clamp(mv, -1.0f, 1.0f);
+                    }
+                    sample.morphs[Foundation::kVanillaFaceMorphCount - 1u] = 0.0f;
+                    if (allFinite && maxAbs > 0.01f && maxAbs <= 1.25f) {
+                        for (const std::size_t slot : { std::size_t{ 0 }, std::size_t{ 2 }, std::size_t{ 3 } }) {
+                            const std::int32_t v = npc->faceData->parts[slot];
+                            sample.parts[slot] =
+                                (v >= 0 && v < 128) ? v : Foundation::kUnusedFacePartPreset;
+                        }
+                        childNativeMorphSamples_[raceSexKey].push_back(sample);
                     }
                 }
             }
@@ -1547,9 +1574,15 @@ namespace MORWHA::Engine {
             recordHumanoidChargenTri(dualPool.highPolyHead.primaryFace);
         }
 
+        std::size_t childNativeSampleTotal = 0u;
+        for (const auto& [k, vec] : childNativeMorphSamples_) {
+            (void)k;
+            childNativeSampleTotal += vec.size();
+        }
+
         built_ = true;
         MORWHA_LOG_INFO(
-            "HeadPartPoolIndexer: Indexed {} race/sex entries (HPH available={}, HPH ready={}, quarantined custom={}, bespoke={}, crownBaldHair={}, patchedChildTris={}, backfilledChildHairPools={})",
+            "HeadPartPoolIndexer: Indexed {} race/sex entries (HPH available={}, HPH ready={}, quarantined custom={}, bespoke={}, crownBaldHair={}, patchedChildTris={}, backfilledChildHairPools={}, childNativeMorphs={})",
             pools_.size(),
             highPolyHeadAvailable_,
             hphReadyEntries,
@@ -1557,7 +1590,8 @@ namespace MORWHA::Engine {
             bespokeSkippedCount,
             crownBaldCount,
             patchedChildChargenTris,
-            backfilledChildHairPools);
+            backfilledChildHairPools,
+            childNativeSampleTotal);
     }
 
     Foundation::TopologyPool HeadPartPoolIndexer::SelectPreferredTopology(
@@ -1952,6 +1986,84 @@ namespace MORWHA::Engine {
                     out.push_back(preset);
                 }
             }
+        }
+        return out;
+    }
+
+    std::vector<Foundation::FaceMorphVector> HeadPartPoolIndexer::GatherChildNativeMorphPool(
+        const RE::TESRace* race,
+        Foundation::Sex sex) const {
+        std::vector<Foundation::FaceMorphVector> out;
+        if (!built_ || !race || !IsEffectiveChildRace(race)) {
+            return out;
+        }
+
+        const std::uint64_t ownKey = MakeRaceSexKey(race, sex);
+        if (const auto it = childNativeMorphSamples_.find(ownKey);
+            it != childNativeMorphSamples_.end()) {
+            out.insert(out.end(), it->second.begin(), it->second.end());
+        }
+        if (out.size() >= 6u) {
+            return out;
+        }
+
+        auto resolveChargenTri = [&](const RE::TESRace* r) -> std::string {
+            if (!r) {
+                return {};
+            }
+            const auto it = pools_.find(MakeRaceSexKey(r, sex));
+            if (it == pools_.end()) {
+                return {};
+            }
+            const RE::BGSHeadPart* fp = it->second.vanilla.primaryFace
+                                            ? it->second.vanilla.primaryFace
+                                            : it->second.highPolyHead.primaryFace;
+            if (!fp) {
+                return {};
+            }
+            const char* raw =
+                fp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+            return NormalizeAssetPath(raw ? raw : "");
+        };
+
+        std::string refTri = resolveChargenTri(race);
+        if (refTri.empty() && race->morphRace && IsEffectiveChildRace(race->morphRace)) {
+            refTri = resolveChargenTri(race->morphRace);
+        }
+        if (refTri.empty()) {
+            return out;
+        }
+
+        const std::uint64_t sexBit = static_cast<std::uint64_t>(sex);
+        const bool targetIsMer = IsMerRace(race);
+        const Core::RaceGroup targetGroup = ResolveRaceGroup(race);
+
+        auto appendSharedPeers = [&](bool requireSameMerClass) {
+            for (const auto& [key, dualPool] : pools_) {
+                if ((key & 1ull) != sexBit || !dualPool.race || dualPool.race == race ||
+                    !IsEffectiveChildRace(dualPool.race)) {
+                    continue;
+                }
+                if (ResolveRaceGroup(dualPool.race) != targetGroup) {
+                    continue;
+                }
+                const bool sameMer = (IsMerRace(dualPool.race) == targetIsMer);
+                if (requireSameMerClass ? !sameMer : sameMer) {
+                    continue;
+                }
+                if (resolveChargenTri(dualPool.race) != refTri) {
+                    continue;
+                }
+                if (const auto sIt = childNativeMorphSamples_.find(key);
+                    sIt != childNativeMorphSamples_.end()) {
+                    out.insert(out.end(), sIt->second.begin(), sIt->second.end());
+                }
+            }
+        };
+
+        appendSharedPeers(/*requireSameMerClass=*/true);
+        if (out.size() < 6u) {
+            appendSharedPeers(/*requireSameMerClass=*/false);
         }
         return out;
     }

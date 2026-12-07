@@ -356,6 +356,10 @@ namespace MORWHA::Engine {
         if (includeAnchorPool) {
             desc.buildTargetContext = true;
             desc.anchorPool = FaceAnchorCatalog::GetSingleton().GatherMorphPoolForRace(race, sex);
+            if (IsEffectiveChildRace(race)) {
+                desc.childNativeAnchorPool =
+                    HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(race, sex);
+            }
         }
         return desc;
     }
@@ -826,7 +830,14 @@ namespace MORWHA::Engine {
             return it->second.get();
         }
 
-        auto targetRig = Core::CreateTargetRig(canon->rig, canon->restRightEyeCenter, desc.anchorPool);
+        const auto juvenileKind = Core::GetRaceRigJuvenileKind(canon->rig);
+        const bool useChildNativePool =
+            (juvenileKind == Core::JuvenileHeadRigKind::VanillaMorphable) &&
+            (desc.childNativeAnchorPool.size() >= 3u);
+        const auto& effectiveAnchorPool =
+            useChildNativePool ? desc.childNativeAnchorPool : desc.anchorPool;
+        auto targetRig = Core::CreateTargetRig(
+            canon->rig, canon->restRightEyeCenter, effectiveAnchorPool, useChildNativePool);
         const auto tAfterTargetRig = std::chrono::steady_clock::now();
         if (!targetRig) {
             MORWHA_LOG_WARN(
@@ -849,9 +860,12 @@ namespace MORWHA::Engine {
         const double targetRigMs =
             std::chrono::duration<double, std::milli>(tAfterTargetRig - tAfterCanon).count();
         MORWHA_LOG_DEBUG(
-            "TriProjectorCache: Built TargetSynthesisContext key={} verts={} total={:.1f}ms (canonical={:.1f}, createTargetRig={:.1f})",
+            "TriProjectorCache: Built TargetSynthesisContext key={} verts={} juvKind={} childNativePool={}({}) total={:.1f}ms (canonical={:.1f}, createTargetRig={:.1f})",
             key,
             Core::GetRaceRigVertexCount(canon->rig),
+            static_cast<unsigned>(juvenileKind),
+            useChildNativePool,
+            effectiveAnchorPool.size(),
             canonMs + targetRigMs,
             canonMs,
             targetRigMs);
@@ -1739,6 +1753,24 @@ namespace MORWHA::Engine {
             return {};
         }
         return Core::BuildCrossRaceEarMorphDeltas(canonTarget->rig, canonSecondary->rig, seed);
+    }
+
+    Core::JuvenileHeadRigKind TriProjectorCache::GetJuvenileHeadRigKind(
+        RE::TESRace* race,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology) {
+        if (!race || !IsEffectiveChildRace(race)) {
+            return Core::JuvenileHeadRigKind::AdultDerived;
+        }
+        RE::TESRace* unwrapped = UnwrapToPlayableSynthesisRace(race, sex, /*allowChildRace=*/true);
+        if (!unwrapped) {
+            unwrapped = race;
+        }
+        const CanonicalTriAsset* canon = GetOrBuildCanonicalTriAsset(unwrapped, sex, topology);
+        if (!canon || !canon->rig) {
+            return Core::JuvenileHeadRigKind::AdultDerived;
+        }
+        return Core::GetRaceRigJuvenileKind(canon->rig);
     }
 
     std::vector<float> TriProjectorCache::ComputeSpecJuvenileMouthNeutralizationDeltas(

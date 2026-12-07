@@ -133,6 +133,12 @@ namespace MORWHA::Engine {
             const RE::TESRace* race,
             Foundation::Sex sex) const;
 
+        /// Returns harvested non-dynamic child NPC NAM9/NAMA FaceMorphVectors for (race, sex),
+        /// expanding across same-sex shared-chargen-.tri child peers when own-race samples are sparse.
+        [[nodiscard]] std::vector<Foundation::FaceMorphVector> GatherChildNativeMorphPool(
+            const RE::TESRace* race,
+            Foundation::Sex sex) const;
+
     private:
         struct DualTopologyPools {
             const RE::TESRace* race{ nullptr };
@@ -148,6 +154,7 @@ namespace MORWHA::Engine {
 
         std::unordered_map<std::uint64_t, DualTopologyPools> pools_{};
         std::unordered_map<std::uint64_t, std::array<std::vector<std::int32_t>, 4>> nativeMorphPresets_{};
+        std::unordered_map<std::uint64_t, std::vector<Foundation::FaceMorphVector>> childNativeMorphSamples_{};
         std::vector<std::string> humanoidChargenTris_{};
         bool built_{ false };
         bool highPolyHeadAvailable_{ false };

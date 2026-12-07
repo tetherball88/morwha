@@ -75,6 +75,11 @@ namespace MORWHA::Core {
         ChildRsc = 1
     };
 
+    enum class JuvenileHeadRigKind : std::uint8_t {
+        AdultDerived = 0,
+        VanillaMorphable = 1
+    };
+
     enum class MortalMacroGroup : std::uint8_t {
         Man = 0,
         Mer = 1,
@@ -458,13 +463,16 @@ namespace MORWHA::Core {
 
     [[nodiscard]] Foundation::FaceMorphVector SampleAnchorFromPool(
         std::span<const Foundation::FaceMorphVector> pool,
-        Foundation::Seed64 seed);
+        Foundation::Seed64 seed,
+        float clampLimit = 0.75f,
+        float dirichletAlpha = 0.85f);
 
     [[nodiscard]] Foundation::FaceMorphVector SynthesizeZeroDonorMorphs(
         Foundation::Sex targetSex,
         const Foundation::FaceMorphVector& anchor,
         const std::array<float, Foundation::kVanillaFaceMorphCount>& noise,
-        bool isJuvenileTarget = false) noexcept;
+        bool isJuvenileTarget = false,
+        JuvenileHeadRigKind juvenileRigKind = JuvenileHeadRigKind::AdultDerived) noexcept;
 
     [[nodiscard]] RecombinedPhenotype RecombineOneDonor(
         const DonorPhenotype& donorA,
@@ -475,7 +483,8 @@ namespace MORWHA::Core {
         Foundation::RgbColor fallbackRacialHair,
         Foundation::Seed64 seed,
         float targetRaceHeight = 1.0f,
-        bool isJuvenileTarget = false) noexcept;
+        bool isJuvenileTarget = false,
+        JuvenileHeadRigKind juvenileRigKind = JuvenileHeadRigKind::AdultDerived) noexcept;
 
     [[nodiscard]] RecombinedPhenotype RecombineTwoDonors(
         const DonorPhenotype& donorA,
@@ -486,7 +495,8 @@ namespace MORWHA::Core {
         Foundation::Seed64 seed,
         float targetRaceHeight = 1.0f,
         bool allowCrossRaceMorphs = false,
-        bool isJuvenileTarget = false) noexcept;
+        bool isJuvenileTarget = false,
+        JuvenileHeadRigKind juvenileRigKind = JuvenileHeadRigKind::AdultDerived) noexcept;
 
     // --- Binary .tri / .nif / .dds Asset Parsers & Mesh Probes ---
     [[nodiscard]] TriAssetPtr LoadTriAsset(std::span<const std::uint8_t> bytes);
@@ -617,10 +627,13 @@ namespace MORWHA::Core {
 
     [[nodiscard]] std::uint32_t GetRaceRigVertexCount(const OpaqueRaceRig* rig) noexcept;
 
+    [[nodiscard]] JuvenileHeadRigKind GetRaceRigJuvenileKind(const OpaqueRaceRig* rig) noexcept;
+
     [[nodiscard]] TargetRigPtr CreateTargetRig(
         const OpaqueRaceRig* canonicalRig,
         Float3 restRightEyeCenter,
-        std::span<const Foundation::FaceMorphVector> anchorPool);
+        std::span<const Foundation::FaceMorphVector> anchorPool,
+        bool isChildNativeAnchorPool = false);
 
     [[nodiscard]] DonorRigPtr CreateDonorRig(
         const OpaqueTargetRig* targetRig,

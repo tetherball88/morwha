@@ -262,7 +262,8 @@ namespace MORWHA::Engine {
             const RE::TESRace::FaceRelatedData* faceRelated,
             Foundation::Sex sex,
             std::uint64_t rngSeed,
-            std::mt19937_64& rng) {
+            std::mt19937_64& rng,
+            Core::JuvenileHeadRigKind juvenileRigKind) {
             RacialAnchorContext ctx{};
             std::vector<RE::TESNPC*> validPresets;
             if (faceRelated && faceRelated->presetNPCs && !faceRelated->presetNPCs->empty()) {
@@ -275,6 +276,20 @@ namespace MORWHA::Engine {
                 if (!validPresets.empty()) {
                     std::uniform_int_distribution<std::size_t> dist(0, validPresets.size() - 1);
                     ctx.presetNpc = validPresets[dist(rng)];
+                }
+            }
+
+            if (juvenileRigKind == Core::JuvenileHeadRigKind::VanillaMorphable) {
+                const auto childNativePool =
+                    HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(race, sex);
+                if (childNativePool.size() >= 3u) {
+                    ctx.anchorMorphs = Core::SampleAnchorFromPool(
+                        childNativePool,
+                        Foundation::Seed64{ rngSeed ^ 0xA4C0FFEE12345678ull },
+                        0.85f,
+                        0.40f);
+                    ctx.usedCatalogAnchors = true;
+                    return ctx;
                 }
             }
 
@@ -864,8 +879,19 @@ namespace MORWHA::Engine {
         std::mt19937_64 rng(rngSeed);
         const auto chosenTopology =
             HeadPartPoolIndexer::GetSingleton().SelectPreferredTopology(race, sex);
-        const auto anchorCtx =
-            Detail::BuildTargetAnchorContext(race, faceRelated, sex, rngSeed, rng);
+        const bool isJuvenile =
+            (Core::ResolveAgeBracket(
+                 requestedAgeBracket, Foundation::DonorMode::ZeroDonorProcedural, seed) ==
+             Foundation::AgeBracket::Child) ||
+            IsEffectiveChildRace(race);
+        const bool hasDynamicChildTri =
+            !IsEffectiveChildRace(race) ||
+            ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(race, sex);
+        const auto juvenileRigKind = (isJuvenile && hasDynamicChildTri)
+            ? TriProjectorCache::GetSingleton().GetJuvenileHeadRigKind(race, sex, chosenTopology)
+            : Core::JuvenileHeadRigKind::AdultDerived;
+        const auto anchorCtx = Detail::BuildTargetAnchorContext(
+            race, faceRelated, sex, rngSeed, rng, juvenileRigKind);
 
         std::array<float, Foundation::kVanillaFaceMorphCount> zeroNoise{};
         const float noiseStddev = anchorCtx.usedCatalogAnchors ? 0.16f : 0.20f;
@@ -876,13 +902,8 @@ namespace MORWHA::Engine {
         }
         zeroNoise[18] = 0.0f;
 
-        const bool isJuvenile =
-            (Core::ResolveAgeBracket(
-                 requestedAgeBracket, Foundation::DonorMode::ZeroDonorProcedural, seed) ==
-             Foundation::AgeBracket::Child) ||
-            IsEffectiveChildRace(race);
-        const auto synthesizedMorphs =
-            Core::SynthesizeZeroDonorMorphs(sex, anchorCtx.anchorMorphs, zeroNoise, isJuvenile);
+        const auto synthesizedMorphs = Core::SynthesizeZeroDonorMorphs(
+            sex, anchorCtx.anchorMorphs, zeroNoise, isJuvenile, juvenileRigKind);
         const auto skinColor = Detail::SampleRacialSkinColor(faceRelated, rng);
         const auto hairColor = Detail::SampleRacialHairColor(faceRelated, rng);
 
@@ -945,13 +966,6 @@ namespace MORWHA::Engine {
         std::mt19937_64 rng(rngSeed);
         const auto chosenTopology =
             HeadPartPoolIndexer::GetSingleton().SelectPreferredTopology(targetRace, targetSex);
-        const auto anchorCtx =
-            Detail::BuildTargetAnchorContext(targetRace, faceRelated, targetSex, rngSeed, rng);
-
-        const auto fallbackSkin = Detail::SampleRacialSkinColor(faceRelated, rng);
-        const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
-        const auto targetGroup = ResolveRaceGroup(targetRace);
-
         const bool isJuvenile =
             (Core::ResolveAgeBracket(
                  requestedAgeBracket, Foundation::DonorMode::OneDonorRelative, seed) ==
@@ -960,6 +974,16 @@ namespace MORWHA::Engine {
         const bool canRun3dProjector =
             !IsEffectiveChildRace(targetRace) ||
             ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(targetRace, targetSex);
+        const auto juvenileRigKind = (isJuvenile && canRun3dProjector)
+            ? TriProjectorCache::GetSingleton().GetJuvenileHeadRigKind(
+                  targetRace, targetSex, chosenTopology)
+            : Core::JuvenileHeadRigKind::AdultDerived;
+        const auto anchorCtx = Detail::BuildTargetAnchorContext(
+            targetRace, faceRelated, targetSex, rngSeed, rng, juvenileRigKind);
+
+        const auto fallbackSkin = Detail::SampleRacialSkinColor(faceRelated, rng);
+        const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
+        const auto targetGroup = ResolveRaceGroup(targetRace);
 
         auto recombined = Core::RecombineOneDonor(
             donorA.phenotype,
@@ -970,7 +994,8 @@ namespace MORWHA::Engine {
             fallbackHair,
             seed,
             Detail::ResolveRaceSexHeight(targetRace, targetSex),
-            isJuvenile);
+            isJuvenile,
+            juvenileRigKind);
 
         std::optional<Core::EyeTarget> targetIris;
         bool inheritedDarkSclera = false;
@@ -1069,8 +1094,20 @@ namespace MORWHA::Engine {
         std::mt19937_64 rng(rngSeed);
         const auto chosenTopology =
             HeadPartPoolIndexer::GetSingleton().SelectPreferredTopology(targetRace, targetSex);
-        const auto anchorCtx =
-            Detail::BuildTargetAnchorContext(targetRace, faceRelated, targetSex, rngSeed, rng);
+        const bool isJuvenile =
+            (Core::ResolveAgeBracket(
+                 requestedAgeBracket, Foundation::DonorMode::TwoDonorOffspring, seed) ==
+             Foundation::AgeBracket::Child) ||
+            IsEffectiveChildRace(targetRace);
+        const bool canRun3dProjector =
+            !IsEffectiveChildRace(targetRace) ||
+            ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(targetRace, targetSex);
+        const auto juvenileRigKind = (isJuvenile && canRun3dProjector)
+            ? TriProjectorCache::GetSingleton().GetJuvenileHeadRigKind(
+                  targetRace, targetSex, chosenTopology)
+            : Core::JuvenileHeadRigKind::AdultDerived;
+        const auto anchorCtx = Detail::BuildTargetAnchorContext(
+            targetRace, faceRelated, targetSex, rngSeed, rng, juvenileRigKind);
 
         const auto targetGroup = ResolveRaceGroup(targetRace);
         const auto& activeDonor =
@@ -1097,15 +1134,6 @@ namespace MORWHA::Engine {
         const RE::TESRace* secondRaceForNoseEyes = nullptr;
         const RE::TESRace* otherParentRaceForEyes = nullptr;
 
-        const bool isJuvenile =
-            (Core::ResolveAgeBracket(
-                 requestedAgeBracket, Foundation::DonorMode::TwoDonorOffspring, seed) ==
-             Foundation::AgeBracket::Child) ||
-            IsEffectiveChildRace(targetRace);
-        const bool canRun3dProjector =
-            !IsEffectiveChildRace(targetRace) ||
-            ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(targetRace, targetSex);
-
         if (!Core::CanBlendDonorGroups(activeDonor.phenotype.raceGroup, targetGroup)) {
             const auto fallbackSkin = Detail::SampleRacialSkinColor(faceRelated, rng);
             const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
@@ -1118,7 +1146,8 @@ namespace MORWHA::Engine {
                 fallbackHair,
                 seed,
                 Detail::ResolveRaceSexHeight(targetRace, targetSex),
-                isJuvenile);
+                isJuvenile,
+                juvenileRigKind);
             recombined.chosenRaceParent = forcedRaceParent;
             recombined.crossCompatibleDonors = false;
         } else {
@@ -1131,7 +1160,8 @@ namespace MORWHA::Engine {
                 seed,
                 Detail::ResolveRaceSexHeight(targetRace, targetSex),
                 allowCrossRaceMorphs,
-                isJuvenile);
+                isJuvenile,
+                juvenileRigKind);
 
             const bool blendBothDonors =
                 recombined.crossCompatibleDonors &&
