@@ -215,7 +215,70 @@ namespace MORWHA::Engine {
                    totalBytes > 16u;
         }
 
-        [[nodiscard]] std::uint32_t ComputeRaceLoadOrderRank(const RE::TESRace* race) noexcept {
+        [[nodiscard]] bool IsCanonicalSkyrimChildRace(const RE::TESRace* race) noexcept {
+            switch (GetSkyrimBaseLocalId(race)) {
+            case 0x02C659u:  // ImperialRaceChild
+            case 0x02C65Au:  // RedguardRaceChild
+            case 0x02C65Bu:  // NordRaceChild
+            case 0x02C65Cu:  // BretonRaceChild
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        [[nodiscard]] bool IsVanillaOrDlcMasterFile(const RE::TESFile* file) noexcept {
+            if (!file) {
+                return false;
+            }
+            const std::string_view name = file->GetFilename();
+            return HeadPartPoolIndexer::EqualsCaseInsensitive(name, "Skyrim.esm") ||
+                   HeadPartPoolIndexer::EqualsCaseInsensitive(name, "Update.esm") ||
+                   HeadPartPoolIndexer::EqualsCaseInsensitive(name, "Dawnguard.esm") ||
+                   HeadPartPoolIndexer::EqualsCaseInsensitive(name, "HearthFires.esm") ||
+                   HeadPartPoolIndexer::EqualsCaseInsensitive(name, "Dragonborn.esm");
+        }
+
+        [[nodiscard]] bool IsFileOrNonVanillaMasterOf(
+            const RE::TESFile* candidate,
+            const RE::TESFile* owner) noexcept {
+            if (!candidate || !owner || IsVanillaOrDlcMasterFile(candidate) ||
+                IsVanillaOrDlcMasterFile(owner)) {
+                return false;
+            }
+            if (candidate == owner) {
+                return true;
+            }
+            if (owner->masterPtrs && owner->masterCount > 0u) {
+                for (std::uint32_t i = 0u; i < owner->masterCount; ++i) {
+                    if (owner->masterPtrs[i] == candidate) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] bool IsAdultHumanoidHeadPart(const RE::BGSHeadPart* facePart) noexcept {
+            if (!facePart) {
+                return false;
+            }
+            const std::string_view model = facePart->model.c_str() ? facePart->model.c_str() : "";
+            const std::string_view chargen =
+                facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str()
+                    ? facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str()
+                    : "";
+            return HeadPartPoolIndexer::ContainsCaseInsensitive(chargen, "MaleHeadCustomizations.tri") ||
+                   HeadPartPoolIndexer::ContainsCaseInsensitive(chargen, "FemaleHeadCustomizations.tri") ||
+                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets\\MaleHead.nif") ||
+                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets/MaleHead.nif") ||
+                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets\\FemaleHead.nif") ||
+                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets/FemaleHead.nif");
+        }
+
+        [[nodiscard]] std::uint32_t ComputeRaceLoadOrderRank(
+            const RE::TESRace* race,
+            const RE::TESFile* canonicalOverhaulFile = nullptr) noexcept {
             if (!race) {
                 return 0u;
             }
@@ -227,10 +290,23 @@ namespace MORWHA::Engine {
                 return 0u;
             }
             const auto ci = winFile->GetCompileIndex();
-            if (ci == 0xFEu) {
-                return (0xFEu << 16u) | static_cast<std::uint32_t>(winFile->GetSmallFileCompileIndex());
+            const std::uint32_t rawRank =
+                (ci == 0xFEu)
+                    ? ((0xFEu << 16u) | static_cast<std::uint32_t>(winFile->GetSmallFileCompileIndex()))
+                    : (static_cast<std::uint32_t>(ci) << 16u);
+            // Tier 3: Canonical Skyrim.esm Man child races (0002C659..0002C65C) always outrank
+            // third-party duplicate Man child races (including late-loading ESL follower/quest mods).
+            if (IsCanonicalSkyrimChildRace(race)) {
+                return 0x40000000u | rawRank;
             }
-            return static_cast<std::uint32_t>(ci) << 16u;
+            // Tier 2: Races belonging to the active canonical child overhaul plugin family (e.g.
+            // RSChildren.esp / RSkyrimChildren.esm) outrank unrelated quest/follower child races.
+            if (canonicalOverhaulFile != nullptr &&
+                (IsFileOrNonVanillaMasterOf(winFile, canonicalOverhaulFile) ||
+                 IsFileOrNonVanillaMasterOf(race->GetFile(0), canonicalOverhaulFile))) {
+                return 0x20000000u | rawRank;
+            }
+            return rawRank;
         }
 
         [[nodiscard]] std::string ClassifyAnyRaceStem(const RE::TESRace* race) {
@@ -337,6 +413,13 @@ namespace MORWHA::Engine {
             }
         }
 
+        const RE::TESFile* canonicalOverhaulFile = nullptr;
+        if (const auto* nordChild = dataHandler->LookupForm<RE::TESRace>(0x02C65Bu, "Skyrim.esm")) {
+            if (const auto* win = nordChild->GetFile(); win && !IsVanillaOrDlcMasterFile(win)) {
+                canonicalOverhaulFile = win;
+            }
+        }
+
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
             if (!race || race->IsDeleted() || !IsEffectiveChildRace(race) ||
                 !race->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead)) {
@@ -354,7 +437,7 @@ namespace MORWHA::Engine {
             IndexedChildRaceInfo info{};
             info.race = race;
             info.editorId = std::string(ownEdid);
-            info.loadOrderRank = ComputeRaceLoadOrderRank(race);
+            info.loadOrderRank = ComputeRaceLoadOrderRank(race, canonicalOverhaulFile);
             if (const auto* srcFile = race->GetFile(); srcFile && srcFile->GetFilename().data()) {
                 info.sourcePlugin = srcFile->GetFilename();
             } else if (const auto* defFile = race->GetFile(0); defFile && defFile->GetFilename().data()) {
@@ -389,6 +472,15 @@ namespace MORWHA::Engine {
                     ? pool->primaryFace
                     : race->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace, reSex);
                 if (!primaryFace) {
+                    continue;
+                }
+                if (!IsCanonicalSkyrimChildRace(race) && IsAdultHumanoidHeadPart(primaryFace)) {
+                    MORWHA_LOG_DEBUG(
+                        "ChildRaceCatalog: Skipping non-canonical child race {:08X} ('{}', sex={}) using adult humanoid head '{}'",
+                        race->GetFormID(),
+                        ownEdid,
+                        sexIdx,
+                        primaryFace->model.c_str() ? primaryFace->model.c_str() : "");
                     continue;
                 }
                 info.validForSex[sexIdx] = true;
