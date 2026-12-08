@@ -207,7 +207,11 @@ namespace MORWHA::Engine {
                     indexer.IsIndexedEyeInAnyPool(part)) {
                     const auto* targetPool = indexer.GetPool(race, sex, topology);
                     const RE::BGSHeadPart* refEye =
-                        (targetPool && !targetPool->eyes.empty()) ? targetPool->eyes.front() : nullptr;
+                        targetPool
+                            ? (targetPool->primaryEye
+                                   ? targetPool->primaryEye
+                                   : (!targetPool->eyes.empty() ? targetPool->eyes.front() : nullptr))
+                            : nullptr;
                     return refEye == nullptr ||
                            HeadPartPoolIndexer::HaveCompatibleEyeUvLayout(part, refEye);
                 }
@@ -593,6 +597,9 @@ namespace MORWHA::Engine {
                 }
                 break;
             case RE::BGSHeadPart::HeadPartType::kEyes:
+                if (pool->primaryEye) {
+                    return pool->primaryEye;
+                }
                 if (!pool->eyes.empty()) {
                     return pool->eyes.front();
                 }

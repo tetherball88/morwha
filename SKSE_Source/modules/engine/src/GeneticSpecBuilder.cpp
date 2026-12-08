@@ -767,7 +767,7 @@ namespace MORWHA::Engine {
             std::vector<RE::BGSHeadPart*> selectedEyePool;
             const std::vector<RE::BGSHeadPart*>* eyePoolPtr = pool ? &pool->eyes : &kEmptyPartPool;
             if (pool && !pool->eyes.empty()) {
-                const RE::BGSHeadPart* refEye = pool->eyes.front();
+                const RE::BGSHeadPart* refEye = pool->primaryEye ? pool->primaryEye : pool->eyes.front();
                 const bool isChildTarget = targetRace && IsEffectiveChildRace(targetRace);
                 auto isCompatibleCrossPoolEye = [&](const RE::BGSHeadPart* cand) noexcept {
                     if (!cand) {

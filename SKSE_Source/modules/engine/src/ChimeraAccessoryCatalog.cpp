@@ -973,7 +973,9 @@ namespace MORWHA::Engine {
         clone->formFlags = canonicalChildEye->formFlags & ~RE::BGSHeadPart::RecordFlags::kNonPlayable;
         clone->SetFullName(donorEyeSource->GetFullName());
         CopyModelTextureSwap(*clone, *canonicalChildEye);
-        clone->flags = canonicalChildEye->flags;
+        clone->flags = canonicalChildEye->flags |
+                       RE::BGSHeadPart::Flag::kMale |
+                       RE::BGSHeadPart::Flag::kFemale;
         clone->type = canonicalChildEye->type;
         clone->textureSet = eyeTxst;
         clone->color = canonicalChildEye->color;

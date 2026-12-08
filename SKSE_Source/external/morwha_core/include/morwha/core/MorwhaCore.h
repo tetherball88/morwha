@@ -524,6 +524,10 @@ namespace MORWHA::Core {
     [[nodiscard]] EyeMeshProbe ProbeEyeMeshNif(std::span<const std::uint8_t> nifBytes);
     [[nodiscard]] bool IsEyeMeshProbeValidAndBilateral(const EyeMeshProbe& probe) noexcept;
     [[nodiscard]] bool AreEyeMeshProbesCompatible(const EyeMeshProbe& a, const EyeMeshProbe& b) noexcept;
+    [[nodiscard]] std::optional<Float3> ProbeHeadEyeSocketRightCenter(std::span<const std::uint8_t> headNifBytes);
+    [[nodiscard]] bool IsEyeMeshAlignedWithHeadSocket(
+        const EyeMeshProbe& eyeProbe,
+        Float3 headRightSocketCenter) noexcept;
     [[nodiscard]] bool AreEyeMeshUvLayoutsCompatible(
         std::span<const std::uint8_t> eyeNifBytesA,
         std::span<const std::uint8_t> eyeNifBytesB);

@@ -21,6 +21,7 @@ namespace MORWHA::Engine {
     struct RaceSexHeadPartPool {
         RE::BGSHeadPart* primaryFace{ nullptr };
         RE::BGSHeadPart* primaryMouth{ nullptr };
+        RE::BGSHeadPart* primaryEye{ nullptr };
         std::vector<RE::BGSHeadPart*> faces{};
         std::vector<RE::BGSHeadPart*> mouths{};
         std::vector<RE::BGSHeadPart*> eyes{};

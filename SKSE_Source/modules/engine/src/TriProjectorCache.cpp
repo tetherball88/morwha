@@ -245,52 +245,56 @@ namespace MORWHA::Engine {
             facePart->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
         desc.defaultPath = BuildMeshVfsPath(rawDefault ? rawDefault : "");
 
-        // Deduplicated eye candidates (preserving Vanilla -> HighPolyHead search order).
+        // Deduplicated eye candidates (preserving Vanilla -> HighPolyHead search order, primaryEye first).
         std::unordered_set<std::string> seenEyeTuples;
         std::unordered_set<std::string> seenRestEyeModels;
+        auto pushEyePart = [&](const RE::BGSHeadPart* eyeHp) {
+            if (!eyeHp) {
+                return;
+            }
+            const std::string modelPath =
+                BuildMeshVfsPath(eyeHp->model.c_str() ? eyeHp->model.c_str() : "");
+            if (!modelPath.empty()) {
+                const std::string lowerModel = ToAsciiLower(modelPath);
+                if (seenRestEyeModels.insert(lowerModel).second) {
+                    desc.restEyeModelPaths.push_back(modelPath);
+                }
+            }
+            const char* rawEyeTri =
+                eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+            const std::string candChargen = BuildMeshVfsPath(rawEyeTri ? rawEyeTri : "");
+            if (candChargen.empty()) {
+                return;
+            }
+            const char* rawEyeRace =
+                eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
+            const char* rawEyeDefault =
+                eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
+            const std::string candRace = BuildMeshVfsPath(rawEyeRace ? rawEyeRace : "");
+            const std::string candDefault = BuildMeshVfsPath(rawEyeDefault ? rawEyeDefault : "");
+            const std::string dedupKey = std::format(
+                "{}|{}|{}|{}",
+                ToAsciiLower(candChargen),
+                ToAsciiLower(candRace),
+                ToAsciiLower(candDefault),
+                ToAsciiLower(modelPath));
+            if (seenEyeTuples.insert(dedupKey).second) {
+                desc.eyeCandidates.push_back(RaceBasisWarmDesc::EyeTriCandidate{
+                    .chargenPath = candChargen,
+                    .racePath = candRace,
+                    .defaultPath = candDefault,
+                    .modelPath = modelPath
+                });
+            }
+        };
         for (const auto topo : { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
             const auto* eyePool = poolIndexer.GetPool(race, sex, topo);
-            if (!eyePool || eyePool->eyes.empty()) {
+            if (!eyePool) {
                 continue;
             }
+            pushEyePart(eyePool->primaryEye);
             for (const auto* eyeHp : eyePool->eyes) {
-                if (!eyeHp) {
-                    continue;
-                }
-                const std::string modelPath =
-                    BuildMeshVfsPath(eyeHp->model.c_str() ? eyeHp->model.c_str() : "");
-                if (!modelPath.empty()) {
-                    const std::string lowerModel = ToAsciiLower(modelPath);
-                    if (seenRestEyeModels.insert(lowerModel).second) {
-                        desc.restEyeModelPaths.push_back(modelPath);
-                    }
-                }
-                const char* rawEyeTri =
-                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-                const std::string candChargen = BuildMeshVfsPath(rawEyeTri ? rawEyeTri : "");
-                if (candChargen.empty()) {
-                    continue;
-                }
-                const char* rawEyeRace =
-                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kRaceMorph].model.c_str();
-                const char* rawEyeDefault =
-                    eyeHp->morphs[RE::BGSHeadPart::MorphIndices::kDefaultMorph].model.c_str();
-                const std::string candRace = BuildMeshVfsPath(rawEyeRace ? rawEyeRace : "");
-                const std::string candDefault = BuildMeshVfsPath(rawEyeDefault ? rawEyeDefault : "");
-                const std::string dedupKey = std::format(
-                    "{}|{}|{}|{}",
-                    ToAsciiLower(candChargen),
-                    ToAsciiLower(candRace),
-                    ToAsciiLower(candDefault),
-                    ToAsciiLower(modelPath));
-                if (seenEyeTuples.insert(dedupKey).second) {
-                    desc.eyeCandidates.push_back(RaceBasisWarmDesc::EyeTriCandidate{
-                        .chargenPath = candChargen,
-                        .racePath = candRace,
-                        .defaultPath = candDefault,
-                        .modelPath = modelPath
-                    });
-                }
+                pushEyePart(eyeHp);
             }
         }
 
