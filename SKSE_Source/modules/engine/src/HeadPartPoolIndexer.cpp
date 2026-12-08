@@ -154,6 +154,24 @@ namespace MORWHA::Engine {
             return Core::IsEyeMeshAlignedWithHeadSocket(probe, *socketCenter);
         }
 
+        [[nodiscard]] bool IsEmissiveEyePart(
+            const RE::BGSHeadPart* hp,
+            EyeNifGeoCache& eyeGeoCache) {
+            if (!hp || hp->model.c_str() == nullptr || hp->model.c_str()[0] == '\0') {
+                return false;
+            }
+            const auto probe = InspectEyeNifGeometry(hp->model.c_str(), eyeGeoCache);
+            return Core::IsEyeMeshProbeEmissive(probe);
+        }
+
+        [[nodiscard]] bool HasChargenMorphTri(const RE::BGSHeadPart* hp) noexcept {
+            if (!hp) {
+                return false;
+            }
+            const char* raw = hp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+            return raw != nullptr && raw[0] != '\0';
+        }
+
         [[nodiscard]] bool HasOnlyBilateralEyeExtraParts(
             const RE::BGSHeadPart* hp,
             EyeNifGeoCache& cache) {
@@ -783,12 +801,19 @@ namespace MORWHA::Engine {
                     }
                     faceRelEyes.push_back(hp);
                 }
-                auto tryRecordChildEyeSubset = [&](bool requireSocket, bool requireWinningPlugin, bool requireSex) {
+                const bool isMortalRace = !IsUndeadRace(race);
+                auto tryRecordChildEyeSubset = [&](bool requireSocket,
+                                                   bool requireNonEmissive,
+                                                   bool requireWinningPlugin,
+                                                   bool requireSex) {
                     if (!outEyeSignatures.empty()) {
                         return;
                     }
                     for (const auto* hp : faceRelEyes) {
                         if (requireSocket && !IsEyeAlignedWithOptionalSocket(hp, childSocketCenter, eyeGeoCache)) {
+                            continue;
+                        }
+                        if (requireNonEmissive && isMortalRace && IsEmissiveEyePart(hp, eyeGeoCache)) {
                             continue;
                         }
                         if (requireWinningPlugin &&
@@ -804,20 +829,17 @@ namespace MORWHA::Engine {
                         }
                     }
                 };
-                if (childSocketCenter.has_value()) {
-                    tryRecordChildEyeSubset(/*requireSocket=*/true, /*requireWinningPlugin=*/true, /*requireSex=*/true);
-                    tryRecordChildEyeSubset(/*requireSocket=*/true, /*requireWinningPlugin=*/true, /*requireSex=*/false);
-                    tryRecordChildEyeSubset(/*requireSocket=*/true, /*requireWinningPlugin=*/false, /*requireSex=*/true);
-                    tryRecordChildEyeSubset(/*requireSocket=*/true, /*requireWinningPlugin=*/false, /*requireSex=*/false);
-                } else {
-                    tryRecordChildEyeSubset(/*requireSocket=*/false, /*requireWinningPlugin=*/true, /*requireSex=*/true);
-                    tryRecordChildEyeSubset(/*requireSocket=*/false, /*requireWinningPlugin=*/true, /*requireSex=*/false);
-                    tryRecordChildEyeSubset(/*requireSocket=*/false, /*requireWinningPlugin=*/false, /*requireSex=*/true);
-                    tryRecordChildEyeSubset(/*requireSocket=*/false, /*requireWinningPlugin=*/false, /*requireSex=*/false);
+                const bool reqSock = childSocketCenter.has_value();
+                for (const bool reqNonEmissive : { true, false }) {
+                    tryRecordChildEyeSubset(reqSock, reqNonEmissive, /*requireWinningPlugin=*/true, /*requireSex=*/true);
+                    tryRecordChildEyeSubset(reqSock, reqNonEmissive, /*requireWinningPlugin=*/true, /*requireSex=*/false);
+                    tryRecordChildEyeSubset(reqSock, reqNonEmissive, /*requireWinningPlugin=*/false, /*requireSex=*/true);
+                    tryRecordChildEyeSubset(reqSock, reqNonEmissive, /*requireWinningPlugin=*/false, /*requireSex=*/false);
                 }
             }
 
             const bool harvestAllCandidateEyes = !isChildRace || outEyeSignatures.empty();
+            std::vector<const RE::BGSHeadPart*> childFallbackCandidateEyes;
             for (const auto* hp : allCandidates) {
                 if (!hp || !MatchesPartSexAndRace(hp, race, sex)) {
                     continue;
@@ -832,12 +854,52 @@ namespace MORWHA::Engine {
                 if (!hp->flags.all(RE::BGSHeadPart::Flag::kPlayable) && !isChildRace) {
                     continue;
                 }
-                if (isChildRace && hp->type.get() == RE::BGSHeadPart::HeadPartType::kEyes &&
-                    childSocketCenter.has_value() &&
-                    !IsEyeAlignedWithOptionalSocket(hp, childSocketCenter, eyeGeoCache)) {
+                if (isChildRace && hp->type.get() == RE::BGSHeadPart::HeadPartType::kEyes) {
+                    if (!harvestAllCandidateEyes) {
+                        continue;
+                    }
+                    if (childSocketCenter.has_value() &&
+                        !IsEyeAlignedWithOptionalSocket(hp, childSocketCenter, eyeGeoCache)) {
+                        continue;
+                    }
+                    if (IsAuthoritativeMasterForRace(hp->GetFile(0), race) &&
+                        HeadPartPoolIndexer::IsPartCompatibleWithTopology(hp, topology, smpLoaded, true) &&
+                        IsBilateralTwoEyedPart(hp, eyeGeoCache)) {
+                        childFallbackCandidateEyes.push_back(hp);
+                    }
                     continue;
                 }
                 recordIfAuthoritative(hp, harvestAllCandidateEyes, /*allowBrows=*/true);
+            }
+
+            if (isChildRace && harvestAllCandidateEyes && !childFallbackCandidateEyes.empty()) {
+                const bool isMortalRace = !IsUndeadRace(race);
+                auto tryRecordFallbackSubset = [&](bool requireNonEmissive,
+                                                   bool requireWinningPlugin,
+                                                   bool requireChargen) {
+                    if (!outEyeSignatures.empty()) {
+                        return;
+                    }
+                    for (const auto* hp : childFallbackCandidateEyes) {
+                        if (requireNonEmissive && isMortalRace && IsEmissiveEyePart(hp, eyeGeoCache)) {
+                            continue;
+                        }
+                        if (requireWinningPlugin &&
+                            !IsFromWinningNonVanillaRaceOrFacePlugin(hp, race, refChildFace)) {
+                            continue;
+                        }
+                        if (requireChargen && !HasChargenMorphTri(hp)) {
+                            continue;
+                        }
+                        AppendUniqueSignature(outEyeSignatures, MakeGeometrySignature(hp));
+                    }
+                };
+                for (const bool reqNonEmissive : { true, false }) {
+                    tryRecordFallbackSubset(reqNonEmissive, /*requireWinningPlugin=*/true, /*requireChargen=*/true);
+                    tryRecordFallbackSubset(reqNonEmissive, /*requireWinningPlugin=*/true, /*requireChargen=*/false);
+                    tryRecordFallbackSubset(reqNonEmissive, /*requireWinningPlugin=*/false, /*requireChargen=*/true);
+                    tryRecordFallbackSubset(reqNonEmissive, /*requireWinningPlugin=*/false, /*requireChargen=*/false);
+                }
             }
 
             if (faceRelated && faceRelated->headParts) {
@@ -1303,13 +1365,16 @@ namespace MORWHA::Engine {
                     }
                     return true;
                 };
+                const bool isMortalRace = !IsUndeadRace(race);
                 auto eyeSpecificityKey = [&](const RE::BGSHeadPart* part, std::size_t orderIdx) {
+                    const bool nonEmissiveForMortal = !isMortalRace || !IsEmissiveEyePart(part, eyeGeoCache);
                     const bool fromWinningPlugin =
                         IsFromWinningNonVanillaRaceOrFacePlugin(part, r, pool.primaryFace ? pool.primaryFace : refChildFace);
+                    const bool hasChargen = HasChargenMorphTri(part);
                     const bool matchesSex = MatchesSexFlag(part, sex);
                     const bool hasTxst = (part->textureSet != nullptr);
                     const std::size_t invOrder = (std::numeric_limits<std::size_t>::max)() - orderIdx;
-                    return std::tuple{ fromWinningPlugin, matchesSex, hasTxst, invOrder };
+                    return std::tuple{ nonEmissiveForMortal, fromWinningPlugin, hasChargen, matchesSex, hasTxst, invOrder };
                 };
 
                 RE::BGSHeadPart* best = nullptr;
@@ -1341,7 +1406,31 @@ namespace MORWHA::Engine {
                 pool.primaryEye = tryRaceEye(race->morphRace);
             }
             if (!pool.primaryEye && !pool.eyes.empty()) {
-                pool.primaryEye = pool.eyes.front();
+                const bool isMortalRace = !IsUndeadRace(race);
+                RE::BGSHeadPart* bestPoolEye = pool.eyes.front();
+                auto poolEyeRank = [&](const RE::BGSHeadPart* part) {
+                    const bool nonEmissiveForMortal = !isMortalRace || !IsEmissiveEyePart(part, eyeGeoCache);
+                    const bool fromWinningPlugin =
+                        IsFromWinningNonVanillaRaceOrFacePlugin(
+                            part, race, pool.primaryFace ? pool.primaryFace : refChildFace);
+                    const bool hasChargen = HasChargenMorphTri(part);
+                    const bool matchesSex = MatchesSexFlag(part, sex);
+                    const bool hasTxst = (part->textureSet != nullptr);
+                    return std::tuple{ nonEmissiveForMortal, fromWinningPlugin, hasChargen, matchesSex, hasTxst };
+                };
+                auto bestRank = poolEyeRank(bestPoolEye);
+                for (std::size_t i = 1u; i < pool.eyes.size(); ++i) {
+                    auto* cand = pool.eyes[i];
+                    if (!cand) {
+                        continue;
+                    }
+                    const auto rnk = poolEyeRank(cand);
+                    if (rnk > bestRank) {
+                        bestRank = rnk;
+                        bestPoolEye = cand;
+                    }
+                }
+                pool.primaryEye = bestPoolEye;
             }
             if (pool.primaryEye) {
                 const auto it = std::ranges::find(pool.eyes, pool.primaryEye);
@@ -1812,10 +1901,12 @@ namespace MORWHA::Engine {
                 if (!socketCenter.has_value()) {
                     continue;
                 }
-                const bool primaryAligned =
+                const bool isMortalRace = !IsUndeadRace(r);
+                const bool primaryOk =
                     dualPool.vanilla.primaryEye != nullptr &&
-                    IsEyeAlignedWithOptionalSocket(dualPool.vanilla.primaryEye, socketCenter, eyeGeoCache);
-                if (primaryAligned) {
+                    IsEyeAlignedWithOptionalSocket(dualPool.vanilla.primaryEye, socketCenter, eyeGeoCache) &&
+                    (!isMortalRace || !IsEmissiveEyePart(dualPool.vanilla.primaryEye, eyeGeoCache));
+                if (primaryOk) {
                     continue;
                 }
 
@@ -1826,7 +1917,7 @@ namespace MORWHA::Engine {
                 const auto targetGrp = ClassifyEffectiveChildMacroGroup(r);
                 const DualTopologyPools* bestDonor = nullptr;
                 std::size_t bestDonorSex = 0u;
-                std::tuple<bool, bool, bool, std::size_t> bestScore{ false, false, false, 0u };
+                std::tuple<bool, bool, bool, bool, std::size_t> bestScore{ false, false, false, false, 0u };
 
                 for (const auto& [candKey, candPool] : pools_) {
                     if (candKey == key || !candPool.race || !IsEffectiveChildRace(candPool.race) ||
@@ -1837,6 +1928,11 @@ namespace MORWHA::Engine {
                             candPool.vanilla.primaryEye, socketCenter, eyeGeoCache)) {
                         continue;
                     }
+                    const bool donorNonEmissive =
+                        !isMortalRace || !IsEmissiveEyePart(candPool.vanilla.primaryEye, eyeGeoCache);
+                    if (!donorNonEmissive) {
+                        continue;
+                    }
                     const std::string candFaceModel =
                         (candPool.vanilla.primaryFace && candPool.vanilla.primaryFace->model.c_str())
                             ? NormalizeAssetPath(candPool.vanilla.primaryFace->model.c_str())
@@ -1844,8 +1940,8 @@ namespace MORWHA::Engine {
                     const bool sameRace = (candPool.race == r);
                     const bool sameFaceModel = !targetFaceModel.empty() && (candFaceModel == targetFaceModel);
                     const bool sameGroup = (ClassifyEffectiveChildMacroGroup(candPool.race) == targetGrp);
-                    const std::tuple<bool, bool, bool, std::size_t> score{
-                        sameRace, sameFaceModel, sameGroup, candPool.vanilla.eyes.size()
+                    const std::tuple<bool, bool, bool, bool, std::size_t> score{
+                        donorNonEmissive, sameRace, sameFaceModel, sameGroup, candPool.vanilla.eyes.size()
                     };
                     if (!bestDonor || score > bestScore) {
                         bestDonor = &candPool;
