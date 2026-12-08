@@ -877,6 +877,16 @@ namespace MORWHA::Core {
         Foundation::AgeBracket requestedAgeBracket,
         Foundation::Seed64 seed) noexcept;
 
+    [[nodiscard]] bool IsNaturalProceduralHairSwatch(Foundation::RgbColor color) noexcept;
+
+    [[nodiscard]] float MeasureHeadDiffuseSkinLuma32x32(
+        std::span<const std::uint8_t, 32u * 32u * 4u> rgba32x32) noexcept;
+
+    [[nodiscard]] Foundation::RgbColor NormalizeSkinTintForDiffuseLuma(
+        Foundation::RgbColor sourceTint,
+        float sourceDiffuseLuma,
+        float targetDiffuseLuma) noexcept;
+
     [[nodiscard]] ChimeraHybridCoatPlan PlanChimeraHybridCoat(
         HybridCoatGroup group,
         Foundation::RgbColor targetBeastColor,

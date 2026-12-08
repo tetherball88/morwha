@@ -636,7 +636,19 @@ namespace MORWHA::Engine {
 
         // Anchor continuity onto the child's established complexion and youthful hair color
         // (then re-run ApplyAgeProfileToSpec so Mature/MiddleAged/Elder wrinkles & silvering apply cleanly).
-        spec.skinColor = existingChildSpec.skinColor;
+        // Transfer humanoid skin tints across child -> adult head diffuse brightness differences
+        // (e.g. bright RS Children head.dds -> darker adult MaleHead.dds).
+        Foundation::RgbColor maturedSkin = existingChildSpec.skinColor;
+        const Core::RaceGroup adultGroup = ResolveRaceGroup(adultTargetRace);
+        if (adultGroup == Core::RaceGroup::Humanoid) {
+            if (auto* childRace = ResolvePluginForm<RE::TESRace>(existingChildSpec.raceRef)) {
+                const float childHeadLuma = ResolveHumanoidHeadDiffuseLuma(childRace, spec.sex);
+                const float adultHeadLuma = ResolveHumanoidHeadDiffuseLuma(adultTargetRace, spec.sex);
+                maturedSkin = Core::NormalizeSkinTintForDiffuseLuma(
+                    maturedSkin, childHeadLuma, adultHeadLuma);
+            }
+        }
+        spec.skinColor = maturedSkin;
         UpsertSkinToneTintLayer(spec.tintLayers, spec.skinColor);
 
         if (spec.hybridSkinId.empty() || spec.hybridSkinId == existingChildSpec.hybridSkinId) {
@@ -646,7 +658,6 @@ namespace MORWHA::Engine {
 
         // Pin Khajiit/Argonian child beast markings (especially 0-donor / cross-race index remapping)
         // onto the adult race's TintAsset table while preserving adult markings if child race lacked masks.
-        const Core::RaceGroup adultGroup = ResolveRaceGroup(adultTargetRace);
         if (adultGroup == Core::RaceGroup::Khajiit || adultGroup == Core::RaceGroup::Argonian) {
             auto* childRace = ResolvePluginForm<RE::TESRace>(existingChildSpec.raceRef);
             (void)TryPinBeastRacialMarkingsFromSpec(
@@ -744,8 +755,17 @@ namespace MORWHA::Engine {
             hasParents ? std::optional<float>(spec.weight) : std::nullopt;
 
         // Pin/harmonize observable child skin, hair, height, weight, and eye color onto the adult spec.
+        const Core::RaceGroup adultGroup = ResolveRaceGroup(adultTargetRace);
+        Foundation::RgbColor calibratedChildSkin = childProfile.skinColor;
+        if (adultGroup == Core::RaceGroup::Humanoid && childProfile.childRace != nullptr) {
+            const float childHeadLuma = ResolveHumanoidHeadDiffuseLuma(
+                childProfile.childRace, spec.sex, childProfile.rootFaceNpc);
+            const float adultHeadLuma = ResolveHumanoidHeadDiffuseLuma(adultTargetRace, spec.sex);
+            calibratedChildSkin = Core::NormalizeSkinTintForDiffuseLuma(
+                calibratedChildSkin, childHeadLuma, adultHeadLuma);
+        }
         spec.skinColor = Core::ResolveMaturedSkinColor(
-            childProfile.skinColor,
+            calibratedChildSkin,
             childProfile.skinColorReliable,
             parentSkinOpt,
             racialFallbackSkin,
@@ -759,7 +779,7 @@ namespace MORWHA::Engine {
                 parentHairOpt,
                 effectiveAdultAge,
                 seed);
-            if (ResolveRaceGroup(adultTargetRace) == Core::RaceGroup::Humanoid) {
+            if (adultGroup == Core::RaceGroup::Humanoid) {
                 spec.hairColor = Core::SanitizeYouthfulHumanHairTint(
                     spec.hairColor, Foundation::AgeBracket::YoungAdult, seed);
             }
@@ -771,7 +791,6 @@ namespace MORWHA::Engine {
         spec.weight = Core::ExtrapolateAdultWeightFromJuvenile(
             childProfile.weight, parentWeightOpt, seed);
 
-        const Core::RaceGroup adultGroup = ResolveRaceGroup(adultTargetRace);
         if (adultGroup == Core::RaceGroup::Khajiit || adultGroup == Core::RaceGroup::Argonian) {
             (void)TryPinBeastRacialMarkingsFromNpc(
                 spec.tintLayers,

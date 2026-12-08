@@ -1287,6 +1287,7 @@ namespace MORWHA::Engine {
             (rootFaceNpc && rootFaceNpc->GetName()) ? rootFaceNpc->GetName() : "";
 
         // Priority 1 (Player, or non-VFS loaded fallback): Live RaceMenu/UBE/COtR FaceGen SceneGraph.
+        bool extractedFromLiveScene = false;
         if (isPlayer && optionalActor && optionalActor->Is3DLoaded()) {
             auto live = ExtractLiveActorFaceScene(optionalActor);
             if (live.valid && live.scene.HeadMesh() != nullptr) {
@@ -1295,6 +1296,7 @@ namespace MORWHA::Engine {
                 out.sourceVertexCount = live.scene.HeadMesh()->vertexCount;
                 out.nifHairShaderColor = live.scene.hairShaderColor;
                 out.faceScene = std::move(live.scene);
+                extractedFromLiveScene = true;
             }
         }
 
@@ -1319,6 +1321,7 @@ namespace MORWHA::Engine {
                 out.sourceVertexCount = live.scene.HeadMesh()->vertexCount;
                 out.nifHairShaderColor = live.scene.hairShaderColor;
                 out.faceScene = std::move(live.scene);
+                extractedFromLiveScene = true;
             }
         }
 
@@ -1361,25 +1364,47 @@ namespace MORWHA::Engine {
         }
 
         bool hasEmissive = false;
+        EyeNifMetadata eyeMeta{};
+        if (eyePart && eyePart->model.c_str() != nullptr) {
+            eyeMeta = GetOrParseEyeNifMetadata(eyePart->model.c_str());
+            if (eyeMeta.hasEmissive) {
+                hasEmissive = true;
+            }
+        }
+
         std::array<float, 2> uvCenter{ -1.0f, -1.0f };
+        std::size_t firstLiveEyeVertCount = 0u;
         for (const std::size_t idx : out.faceScene.eyeMeshIndices) {
             if (idx < out.faceScene.allMeshes.size()) {
                 const auto& em = out.faceScene.allMeshes[idx];
                 if (em.hasActiveEmissiveGlow) {
                     hasEmissive = true;
                 }
-                if (uvCenter[0] < 0.0f && !em.vertices.empty() && !em.uvs.empty()) {
-                    uvCenter = Core::LocateEyeTextureCenter(
-                        em.vertices, em.uvs, em.triangles);
+                if (firstLiveEyeVertCount == 0u && !em.vertices.empty()) {
+                    firstLiveEyeVertCount = em.vertices.size() / 3u;
                 }
             }
         }
 
-        EyeNifMetadata eyeMeta{};
-        if (eyePart && eyePart->model.c_str() != nullptr) {
-            eyeMeta = GetOrParseEyeNifMetadata(eyePart->model.c_str());
-            if (eyeMeta.hasEmissive) {
-                hasEmissive = true;
+        // For live-extracted 3D eyes (e.g. Player), gaze/blink morphs rotate live eye vertices and
+        // jitter the cornea apex UV between captures. Prefer the static eye NIF's rest corneaUv
+        // whenever its vertex count matches the live eye mesh (or no live eye mesh was present).
+        const std::size_t staticEyeVertCount = eyeMeta.vertices.size() / 3u;
+        if (extractedFromLiveScene && eyeMeta.corneaUv[0] >= 0.0f &&
+            (firstLiveEyeVertCount == 0u ||
+             (staticEyeVertCount > 0u && firstLiveEyeVertCount == staticEyeVertCount))) {
+            uvCenter = eyeMeta.corneaUv;
+        }
+
+        if (uvCenter[0] < 0.0f) {
+            for (const std::size_t idx : out.faceScene.eyeMeshIndices) {
+                if (idx < out.faceScene.allMeshes.size()) {
+                    const auto& em = out.faceScene.allMeshes[idx];
+                    if (uvCenter[0] < 0.0f && !em.vertices.empty() && !em.uvs.empty()) {
+                        uvCenter = Core::LocateEyeTextureCenter(
+                            em.vertices, em.uvs, em.triangles);
+                    }
+                }
             }
         }
         if (uvCenter[0] < 0.0f && eyeMeta.corneaUv[0] >= 0.0f) {

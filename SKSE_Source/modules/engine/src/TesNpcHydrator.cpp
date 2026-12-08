@@ -27,7 +27,9 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -53,6 +55,18 @@ namespace MORWHA::Engine {
         constexpr std::uint32_t kFemaleChildVoiceFormId = 0x013AE9u;
         constexpr std::uint32_t kTngIgnoredKeywordLocalId = 0x000FF3u;
         constexpr std::uint32_t kTngExcludedKeywordLocalId = 0x000FF4u;
+
+        // Guards against DPF / engine template shallow-copying heap sub-structs (especially
+        // TESNPC::faceData) across dynamic NPCs. Only pointers allocated by MORWHA for a given
+        // FormID are reused or freed in-place; unowned pointers are detached without freeing.
+        struct OwnedNpcSuballocations {
+            RE::TESNPC::FaceData* faceData{ nullptr };
+            RE::TESNPC::HeadRelatedData* headRelatedData{ nullptr };
+            RE::BSTArray<RE::TESNPC::Layer*>* tintLayers{ nullptr };
+        };
+
+        std::mutex g_ownedNpcSuballocMutex;
+        std::unordered_map<RE::FormID, OwnedNpcSuballocations> g_ownedNpcSuballocs;
 
         [[nodiscard]] bool HasPelvisSlotOrTngKeyword(const RE::TESObjectARMO* skin) noexcept {
             if (!skin) {
@@ -1298,9 +1312,23 @@ namespace MORWHA::Engine {
         targetNpc->weight = spec.weight;
         targetNpc->soundLevel = RE::SOUND_LEVEL::kNormal;
 
-        // Allocate FaceData on Skyrim's heap (no TES_HEAP_REDEFINE_NEW on FaceData).
-        if (!targetNpc->faceData) {
-            targetNpc->faceData = RE::calloc<RE::TESNPC::FaceData>(1);
+        // Allocate an exclusively owned FaceData on Skyrim's heap (no TES_HEAP_REDEFINE_NEW on FaceData).
+        // Detach any pre-existing unowned pointer without freeing it in case DPF shallow-copied a shared
+        // template FaceData* across multiple dynamic TESNPCs.
+        {
+            std::lock_guard lock(g_ownedNpcSuballocMutex);
+            auto& owned = g_ownedNpcSuballocs[targetNpc->GetFormID()];
+            if (!targetNpc->faceData || owned.faceData != targetNpc->faceData) {
+                if (targetNpc->faceData != nullptr) {
+                    MORWHA_LOG_WARN(
+                        "HydrateTesNpc: Detached unowned/aliased FaceData {:p} on {:08X} ('{}'); allocating dedicated buffer",
+                        static_cast<const void*>(targetNpc->faceData),
+                        targetNpc->GetFormID(),
+                        spec.slotKey);
+                }
+                targetNpc->faceData = RE::calloc<RE::TESNPC::FaceData>(1);
+                owned.faceData = targetNpc->faceData;
+            }
         }
         if (!targetNpc->faceData) {
             MORWHA_LOG_ERROR("HydrateTesNpc: Failed to allocate FaceData for {:08X}", targetNpc->GetFormID());
@@ -1502,8 +1530,20 @@ namespace MORWHA::Engine {
         }
 
         // HeadRelatedData: complexion texture set + BGSColorForm hair color.
-        if (!targetNpc->headRelatedData) {
-            targetNpc->headRelatedData = new RE::TESNPC::HeadRelatedData();
+        {
+            std::lock_guard lock(g_ownedNpcSuballocMutex);
+            auto& owned = g_ownedNpcSuballocs[targetNpc->GetFormID()];
+            if (!targetNpc->headRelatedData || owned.headRelatedData != targetNpc->headRelatedData) {
+                if (targetNpc->headRelatedData != nullptr) {
+                    MORWHA_LOG_WARN(
+                        "HydrateTesNpc: Detached unowned/aliased HeadRelatedData {:p} on {:08X} ('{}'); allocating dedicated buffer",
+                        static_cast<const void*>(targetNpc->headRelatedData),
+                        targetNpc->GetFormID(),
+                        spec.slotKey);
+                }
+                targetNpc->headRelatedData = new RE::TESNPC::HeadRelatedData();
+                owned.headRelatedData = targetNpc->headRelatedData;
+            }
         }
         RE::BGSTextureSet* faceTex = resolvedHybridForms.faceTextureSet
             ? resolvedHybridForms.faceTextureSet
@@ -1539,15 +1579,27 @@ namespace MORWHA::Engine {
         targetNpc->SetHairColor(hairColorForm);
 
         // Rebuild tintLayers on Skyrim's heap using race-resolved tintIndex and 0..100 interpolationValue.
-        if (!targetNpc->tintLayers) {
-            targetNpc->tintLayers = new RE::BSTArray<RE::TESNPC::Layer*>();
-        } else {
-            for (auto* oldLayer : *targetNpc->tintLayers) {
-                if (oldLayer) {
-                    RE::free(oldLayer);
+        {
+            std::lock_guard lock(g_ownedNpcSuballocMutex);
+            auto& owned = g_ownedNpcSuballocs[targetNpc->GetFormID()];
+            if (!targetNpc->tintLayers || owned.tintLayers != targetNpc->tintLayers) {
+                if (targetNpc->tintLayers != nullptr) {
+                    MORWHA_LOG_WARN(
+                        "HydrateTesNpc: Detached unowned/aliased tintLayers {:p} on {:08X} ('{}'); allocating dedicated array",
+                        static_cast<const void*>(targetNpc->tintLayers),
+                        targetNpc->GetFormID(),
+                        spec.slotKey);
                 }
+                targetNpc->tintLayers = new RE::BSTArray<RE::TESNPC::Layer*>();
+                owned.tintLayers = targetNpc->tintLayers;
+            } else {
+                for (auto* oldLayer : *targetNpc->tintLayers) {
+                    if (oldLayer) {
+                        RE::free(oldLayer);
+                    }
+                }
+                targetNpc->tintLayers->clear();
             }
-            targetNpc->tintLayers->clear();
         }
 
         bool emittedSkinTone = false;

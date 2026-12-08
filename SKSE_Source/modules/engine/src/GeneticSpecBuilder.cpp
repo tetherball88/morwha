@@ -364,17 +364,23 @@ namespace MORWHA::Engine {
             std::mt19937_64& rng) {
             if (faceRelated && faceRelated->availableHairColors &&
                 !faceRelated->availableHairColors->empty()) {
-                std::vector<RE::BGSColorForm*> hairSwatches;
+                std::vector<RE::BGSColorForm*> naturalSwatches;
+                std::vector<RE::BGSColorForm*> allSwatches;
                 for (auto* col : *faceRelated->availableHairColors) {
-                    if (col) {
-                        hairSwatches.push_back(col);
+                    if (!col) {
+                        continue;
+                    }
+                    allSwatches.push_back(col);
+                    if (Core::IsNaturalProceduralHairSwatch(ToRgbColor(col->color))) {
+                        naturalSwatches.push_back(col);
                     }
                 }
-                if (!hairSwatches.empty()) {
-                    std::uniform_int_distribution<std::size_t> idxDist(0, hairSwatches.size() - 1);
+                const auto& pool = !naturalSwatches.empty() ? naturalSwatches : allSwatches;
+                if (!pool.empty()) {
+                    std::uniform_int_distribution<std::size_t> idxDist(0, pool.size() - 1);
                     std::uniform_real_distribution<float> blendDist(0.15f, 0.85f);
-                    auto* h1 = hairSwatches[idxDist(rng)];
-                    auto* h2 = hairSwatches[idxDist(rng)];
+                    auto* h1 = pool[idxDist(rng)];
+                    auto* h2 = pool[idxDist(rng)];
                     return Core::MixColors(
                         ToRgbColor(h1->color), ToRgbColor(h2->color), blendDist(rng));
                 }
@@ -985,8 +991,18 @@ namespace MORWHA::Engine {
         const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
         const auto targetGroup = ResolveRaceGroup(targetRace);
 
+        Core::DonorPhenotype normalizedDonorA = donorA.phenotype;
+        if (targetGroup == Core::RaceGroup::Humanoid &&
+            donorA.phenotype.raceGroup == Core::RaceGroup::Humanoid) {
+            const float targetHeadLuma = ResolveHumanoidHeadDiffuseLuma(targetRace, targetSex);
+            const float donorAHeadLuma = ResolveHumanoidHeadDiffuseLuma(
+                donorA.race, donorA.phenotype.sex, donorA.rootFaceNpc);
+            normalizedDonorA.skinColor = Core::NormalizeSkinTintForDiffuseLuma(
+                normalizedDonorA.skinColor, donorAHeadLuma, targetHeadLuma);
+        }
+
         auto recombined = Core::RecombineOneDonor(
-            donorA.phenotype,
+            normalizedDonorA,
             targetSex,
             targetGroup,
             anchorCtx.anchorMorphs,
@@ -1151,9 +1167,29 @@ namespace MORWHA::Engine {
             recombined.chosenRaceParent = forcedRaceParent;
             recombined.crossCompatibleDonors = false;
         } else {
+            Core::DonorPhenotype normalizedDonorA = donorA.phenotype;
+            Core::DonorPhenotype normalizedDonorB = donorB.phenotype;
+            if (targetGroup == Core::RaceGroup::Humanoid) {
+                const float targetHeadLuma = ResolveHumanoidHeadDiffuseLuma(targetRace, targetSex);
+                if (targetHeadLuma > 0.0f) {
+                    if (donorA.phenotype.raceGroup == Core::RaceGroup::Humanoid) {
+                        const float donorALuma = ResolveHumanoidHeadDiffuseLuma(
+                            donorA.race, donorA.phenotype.sex, donorA.rootFaceNpc);
+                        normalizedDonorA.skinColor = Core::NormalizeSkinTintForDiffuseLuma(
+                            normalizedDonorA.skinColor, donorALuma, targetHeadLuma);
+                    }
+                    if (donorB.phenotype.raceGroup == Core::RaceGroup::Humanoid) {
+                        const float donorBLuma = ResolveHumanoidHeadDiffuseLuma(
+                            donorB.race, donorB.phenotype.sex, donorB.rootFaceNpc);
+                        normalizedDonorB.skinColor = Core::NormalizeSkinTintForDiffuseLuma(
+                            normalizedDonorB.skinColor, donorBLuma, targetHeadLuma);
+                    }
+                }
+            }
+
             recombined = Core::RecombineTwoDonors(
-                donorA.phenotype,
-                donorB.phenotype,
+                normalizedDonorA,
+                normalizedDonorB,
                 targetSex,
                 forcedRaceParent,
                 anchorCtx.anchorMorphs,

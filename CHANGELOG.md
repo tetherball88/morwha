@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.1
+
+### Fixed
+- **Live 3D Head Mesh Extraction (`LiveActorMeshExtractor`)**: Added `BSShaderMaterial::Feature::kFaceGen` (`4`) recognition alongside `kFaceGenRGBTint` fallback, passed the actor's equipped `kFace` headpart EditorID into `FinalizeExtractedHeadScene`, and expanded accessory mesh exclusions (`Maw`, `Teeth`, `Tongue`, `Scalp`, `Hairline`, `Throat`, `Gums`) so oral/scalp mods (e.g. `DeepFit.esp`, modded hair scalps) can no longer shadow the Player's High Poly Head during 3D facial projection.
+- **DPF `TESNPC` Sub-Struct Isolation (`TesNpcHydrator`)**: Tracked MORWHA-owned `FaceData`, `HeadRelatedData`, and `tintLayers` heap allocations per `FormID`, detaching any unowned/shared DPF template pointers before writing so newly hydrated spawns never overwrite existing spawns' facial morphs or presets in memory.
+- **Cross-Sex & Child-to-Adult Humanoid Skin Brightness Normalization**: Added forehead/cheek diffuse luminance calibration (`±6%` deadband so vanilla and matched skin packs remain untouched) across 1-donor, 2-donor, and young-to-adult maturation paths so modlists with darker Male skin diffuses and brighter Female/Child diffuses produce natural, balanced skin tones without darkening male offspring.
+- **Diffuse-Compensated Hair Tinting & Hairline Parity**: Sampled opaque hair strand pixels (`a >= 160` with translucent fallback) so soft fade-to-black hairline textures no longer over-brighten, unified diffuse sampling per unique texture path across hair sub-meshes (keeping hairlines/hairbands matched to the main hair), and added a hue-preserving soft highlight knee (`1.20 → 1.55`) so bright blondes never blow out to HDR neon on darker hair textures.
+- **0-Donor Procedural Hair Color Filtering**: Filtered unnatural/neon rainbow `availableHairColors` swatches (e.g. from `DartHairColorsAll`) during 0-donor procedural spawns while leaving 1-donor and 2-donor parental hair inheritance completely untouched.
+- **Player Live 3D Eye Iris Stability**: Preferred static eye NIF `corneaUv` coordinates on live-extracted scenes when vertex counts match, eliminating gaze/blink jitter in sampled iris RGB across consecutive spawns.
+- **Skyrim SE 1.5.97 / RaceMenu Pre-v2 SKEE Override Safety**: Version-gated `SKEE::IOverrideInterface` connection to `kPluginVersion2` so pre-v2 RaceMenu setups cleanly disable SKEE override calls instead of risking a vtable mismatch crash.
+
+---
+
 ## v1.0.0
 
 First stable release of **M.O.R.W.H.A — Mortals On-Demand: Runtime World-Spawning, Heads & Appearance**, graduating the `v0.1.x`–`v0.2.x` alpha series into a complete, freeze-free ESP-less runtime NPC synthesis framework for Skyrim SE, AE, and VR.

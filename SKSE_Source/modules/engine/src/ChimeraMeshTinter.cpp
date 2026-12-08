@@ -92,27 +92,40 @@ namespace MORWHA::Engine {
                     if (ReadVfsFileSlice(vfsPath, plan.fileByteOffset, plan.sliceByteSize, mipBytes) &&
                         Core::DecodeDdsSlice32x32(plan, mipBytes, entry->pixels)) {
                         entry->hasDecoded = true;
-                        std::uint64_t sumR = 0u;
-                        std::uint64_t sumG = 0u;
-                        std::uint64_t sumB = 0u;
-                        std::uint64_t count = 0u;
+                        std::uint64_t opaqueR = 0u, opaqueG = 0u, opaqueB = 0u, opaqueCount = 0u;
+                        std::uint64_t softR = 0u, softG = 0u, softB = 0u, softCount = 0u;
                         for (std::size_t i = 0u; i + 3u < entry->pixels.size(); i += 4u) {
                             const std::uint8_t r = entry->pixels[i + 0u];
                             const std::uint8_t g = entry->pixels[i + 1u];
                             const std::uint8_t b = entry->pixels[i + 2u];
                             const std::uint8_t a = entry->pixels[i + 3u];
-                            if (a >= 32u && (static_cast<unsigned>(r) + g + b) > 12u) {
-                                sumR += r;
-                                sumG += g;
-                                sumB += b;
-                                ++count;
+                            if ((static_cast<unsigned>(r) + g + b) <= 12u) {
+                                continue;
+                            }
+                            if (a >= 160u) {
+                                opaqueR += r;
+                                opaqueG += g;
+                                opaqueB += b;
+                                ++opaqueCount;
+                            }
+                            if (a >= 32u) {
+                                softR += r;
+                                softG += g;
+                                softB += b;
+                                ++softCount;
                             }
                         }
-                        if (count > 0u) {
+                        if (opaqueCount >= 8u) {
                             entry->wholeMean = Foundation::RgbColor{
-                                static_cast<std::uint8_t>(sumR / count),
-                                static_cast<std::uint8_t>(sumG / count),
-                                static_cast<std::uint8_t>(sumB / count)
+                                static_cast<std::uint8_t>(opaqueR / opaqueCount),
+                                static_cast<std::uint8_t>(opaqueG / opaqueCount),
+                                static_cast<std::uint8_t>(opaqueB / opaqueCount)
+                            };
+                        } else if (softCount > 0u) {
+                            entry->wholeMean = Foundation::RgbColor{
+                                static_cast<std::uint8_t>(softR / softCount),
+                                static_cast<std::uint8_t>(softG / softCount),
+                                static_cast<std::uint8_t>(softB / softCount)
                             };
                         }
                     }
@@ -199,10 +212,8 @@ namespace MORWHA::Engine {
             std::vector<float> uvs;
             ExtractGeometryUvs(geom, uvs);
             if (uvs.size() >= 8u) {
-                std::uint64_t sumR = 0u;
-                std::uint64_t sumG = 0u;
-                std::uint64_t sumB = 0u;
-                std::uint64_t count = 0u;
+                std::uint64_t opaqueR = 0u, opaqueG = 0u, opaqueB = 0u, opaqueCount = 0u;
+                std::uint64_t softR = 0u, softG = 0u, softB = 0u, softCount = 0u;
                 for (std::size_t i = 0u; i + 1u < uvs.size(); i += 2u) {
                     const float uf = uvs[i + 0u] - std::floor(uvs[i + 0u]);
                     const float vf = uvs[i + 1u] - std::floor(uvs[i + 1u]);
@@ -214,18 +225,36 @@ namespace MORWHA::Engine {
                     const std::uint8_t g = cached->pixels[idx + 1u];
                     const std::uint8_t b = cached->pixels[idx + 2u];
                     const std::uint8_t a = cached->pixels[idx + 3u];
-                    if (a >= 32u && (static_cast<unsigned>(r) + g + b) > 12u) {
-                        sumR += r;
-                        sumG += g;
-                        sumB += b;
-                        ++count;
+                    if ((static_cast<unsigned>(r) + g + b) <= 12u) {
+                        continue;
+                    }
+                    // Prefer opaque strand pixels (a >= 160) so translucent hairline fade-to-black
+                    // fringes do not artificially darken the measured diffuse and over-boost tint.
+                    if (a >= 160u) {
+                        opaqueR += r;
+                        opaqueG += g;
+                        opaqueB += b;
+                        ++opaqueCount;
+                    }
+                    if (a >= 32u) {
+                        softR += r;
+                        softG += g;
+                        softB += b;
+                        ++softCount;
                     }
                 }
-                if (count >= 4u) {
+                if (opaqueCount >= 4u) {
                     return Foundation::RgbColor{
-                        static_cast<std::uint8_t>(sumR / count),
-                        static_cast<std::uint8_t>(sumG / count),
-                        static_cast<std::uint8_t>(sumB / count)
+                        static_cast<std::uint8_t>(opaqueR / opaqueCount),
+                        static_cast<std::uint8_t>(opaqueG / opaqueCount),
+                        static_cast<std::uint8_t>(opaqueB / opaqueCount)
+                    };
+                }
+                if (softCount >= 4u) {
+                    return Foundation::RgbColor{
+                        static_cast<std::uint8_t>(softR / softCount),
+                        static_cast<std::uint8_t>(softG / softCount),
+                        static_cast<std::uint8_t>(softB / softCount)
                     };
                 }
             }
@@ -583,7 +612,14 @@ namespace MORWHA::Engine {
         Foundation::RgbColor lastDiff{};
         Core::HairTintCompensation lastComp{};
 
-        auto compensateSubtree = [&](RE::NiAVObject* subtree) {
+        struct HairGeomEntry {
+            RE::BSGeometry* geom{ nullptr };
+            std::string textureKey{};
+            std::uint32_t vertexCount{ 0u };
+        };
+        std::vector<HairGeomEntry> hairGeoms;
+
+        auto collectSubtree = [&](RE::NiAVObject* subtree) {
             if (!subtree) {
                 return;
             }
@@ -596,29 +632,18 @@ namespace MORWHA::Engine {
                             RE::BSShaderMaterial::Feature::kHairTint) {
                         return RE::BSVisit::BSVisitControl::kContinue;
                     }
-                    auto* oldBaseMat =
+                    auto* baseMat =
                         static_cast<RE::BSLightingShaderMaterialBase*>(lightingShader->material);
-                    const auto diffuseOpt = TryResolveGeometryDiffuseRgb(geom, oldBaseMat);
-                    if (!diffuseOpt.has_value()) {
+                    const std::string texKey = ToLowerAscii(ResolveMaterialDiffuseVfsPath(baseMat));
+                    if (texKey.empty()) {
                         return RE::BSVisit::BSVisitControl::kContinue;
                     }
-                    const auto comp = Core::ComputeCompensatedHairTint(baseHairColor, *diffuseOpt);
-                    if (!comp.adjusted) {
-                        return RE::BSVisit::BSVisitControl::kContinue;
-                    }
-                    lightingShader = EnsureUniqueLightingShader(geom, lightingShader);
-                    oldBaseMat =
-                        static_cast<RE::BSLightingShaderMaterialBase*>(lightingShader->material);
-                    if (oldBaseMat &&
-                        InstallUniqueTintedMaterial<RE::BSLightingShaderMaterialHairTint>(
-                            lightingShader,
-                            oldBaseMat,
-                            RE::NiColor{ comp.r, comp.g, comp.b },
-                            /*matteKeratinFinish=*/false)) {
-                        RebuildGeometryShaderPasses(lightingShader, geom);
-                        ++adjustedGeoms;
-                        lastDiff = *diffuseOpt;
-                        lastComp = comp;
+                    const auto* tri = geom->AsTriShape();
+                    const std::uint32_t vCount = tri ? tri->GetTrishapeRuntimeData().vertexCount : 0u;
+                    const bool alreadyCollected = std::ranges::any_of(
+                        hairGeoms, [&](const HairGeomEntry& e) { return e.geom == geom; });
+                    if (!alreadyCollected) {
+                        hairGeoms.push_back(HairGeomEntry{ geom, texKey, vCount });
                     }
                     return RE::BSVisit::BSVisitControl::kContinue;
                 });
@@ -630,12 +655,72 @@ namespace MORWHA::Engine {
                 continue;
             }
             if (!hp->formEditorID.empty()) {
-                compensateSubtree(faceNode->GetObjectByName(hp->formEditorID));
+                collectSubtree(faceNode->GetObjectByName(hp->formEditorID));
             }
             for (const auto* extra : hp->extraParts) {
                 if (extra && !extra->formEditorID.empty()) {
-                    compensateSubtree(faceNode->GetObjectByName(extra->formEditorID));
+                    collectSubtree(faceNode->GetObjectByName(extra->formEditorID));
                 }
+            }
+        }
+
+        if (hairGeoms.empty()) {
+            return;
+        }
+
+        // Unify diffuse sampling per unique texture path using the largest-vertex-count geometry
+        // (main hair strands), so small extraParts sharing the same texture (e.g. a hairband or
+        // trim mapped to a dark strip of shepherd.dds) receive the exact same tint as the main hair.
+        struct ResolvedTexComp {
+            Foundation::RgbColor diffuse{};
+            Core::HairTintCompensation comp{};
+            bool valid{ false };
+        };
+        std::unordered_map<std::string, const HairGeomEntry*> representativeByTex;
+        for (const auto& entry : hairGeoms) {
+            auto [it, inserted] = representativeByTex.try_emplace(entry.textureKey, &entry);
+            if (!inserted && entry.vertexCount > it->second->vertexCount) {
+                it->second = &entry;
+            }
+        }
+
+        std::unordered_map<std::string, ResolvedTexComp> compByTex;
+        for (const auto& [texKey, rep] : representativeByTex) {
+            auto* repShader = ResolveLightingShader(rep->geom);
+            if (!repShader) {
+                continue;
+            }
+            auto* repMat = static_cast<RE::BSLightingShaderMaterialBase*>(repShader->material);
+            const auto diffuseOpt = TryResolveGeometryDiffuseRgb(rep->geom, repMat);
+            if (!diffuseOpt.has_value()) {
+                continue;
+            }
+            const auto comp = Core::ComputeCompensatedHairTint(baseHairColor, *diffuseOpt);
+            compByTex.emplace(texKey, ResolvedTexComp{ *diffuseOpt, comp, true });
+        }
+
+        for (const auto& entry : hairGeoms) {
+            const auto it = compByTex.find(entry.textureKey);
+            if (it == compByTex.end() || !it->second.valid || !it->second.comp.adjusted) {
+                continue;
+            }
+            auto* lightingShader = ResolveLightingShader(entry.geom);
+            if (!lightingShader) {
+                continue;
+            }
+            lightingShader = EnsureUniqueLightingShader(entry.geom, lightingShader);
+            auto* oldBaseMat =
+                static_cast<RE::BSLightingShaderMaterialBase*>(lightingShader->material);
+            if (oldBaseMat &&
+                InstallUniqueTintedMaterial<RE::BSLightingShaderMaterialHairTint>(
+                    lightingShader,
+                    oldBaseMat,
+                    RE::NiColor{ it->second.comp.r, it->second.comp.g, it->second.comp.b },
+                    /*matteKeratinFinish=*/false)) {
+                RebuildGeometryShaderPasses(lightingShader, entry.geom);
+                ++adjustedGeoms;
+                lastDiff = it->second.diffuse;
+                lastComp = it->second.comp;
             }
         }
 

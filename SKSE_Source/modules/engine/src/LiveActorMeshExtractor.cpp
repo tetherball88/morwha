@@ -21,9 +21,10 @@ namespace MORWHA::Engine {
         constexpr std::uint32_t kShaderTypeEye = 16u;
 
         [[nodiscard]] bool IsAccessoryMeshName(std::string_view name) noexcept {
-            constexpr std::array<std::string_view, 11> kTokens = {
+            constexpr std::array<std::string_view, 18> kTokens = {
                 "Mouth", "Eyes", "Brow", "Hair", "Beard",
-                "Mustache", "Scar", "Marks", "Lash", "Tear", "Ears"
+                "Mustache", "Scar", "Marks", "Lash", "Tear", "Ears",
+                "Maw", "Teeth", "Tongue", "Scalp", "Hairline", "Throat", "Gums"
             };
             for (const auto tok : kTokens) {
                 if (HeadPartPoolIndexer::ContainsCaseInsensitive(name, tok)) {
@@ -240,6 +241,9 @@ namespace MORWHA::Engine {
             return out;
         }
 
+        constexpr std::uint32_t kShaderTypeSkinTintFallback = 5u;
+        bool foundTrueFaceGen = false;
+
         RE::BSVisit::TraverseScenegraphGeometries(
             faceNode,
             [&](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
@@ -345,8 +349,12 @@ namespace MORWHA::Engine {
                         lighting && lighting->material) {
                         const auto feat = lighting->material->GetFeature();
                         switch (feat) {
-                        case RE::BSShaderMaterial::Feature::kFaceGenRGBTint:
+                        case RE::BSShaderMaterial::Feature::kFaceGen:
                             block.shaderType = kShaderTypeFaceTint;
+                            foundTrueFaceGen = true;
+                            break;
+                        case RE::BSShaderMaterial::Feature::kFaceGenRGBTint:
+                            block.shaderType = kShaderTypeSkinTintFallback;
                             break;
                         case RE::BSShaderMaterial::Feature::kHairTint: {
                             block.shaderType = kShaderTypeHairTint;
@@ -420,7 +428,34 @@ namespace MORWHA::Engine {
             return out;
         }
 
-        Core::FinalizeExtractedHeadScene(out.scene);
+        // Only promote kFaceGenRGBTint (body/skin-tint) meshes to FaceTint when no true
+        // kFaceGen (featureId=4) head mesh exists on the face node, so skin-tinted scalp/oral
+        // accessories can never shadow a real FaceGen head.
+        for (auto& m : out.scene.allMeshes) {
+            if (m.shaderType == kShaderTypeSkinTintFallback) {
+                m.shaderType = foundTrueFaceGen ? kShaderTypeDefault : kShaderTypeFaceTint;
+            }
+        }
+
+        std::string_view preferredFaceEdid{};
+        if (auto* baseNpc = actor->GetActorBase()) {
+            RE::TESNPC* faceSource = baseNpc->GetRootFaceNPC();
+            if (!faceSource) {
+                faceSource = baseNpc;
+            }
+            const auto* faceHp = faceSource->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+            if (!faceHp) {
+                faceHp = faceSource->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+            }
+            if (!faceHp && baseNpc != faceSource) {
+                faceHp = baseNpc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+            }
+            if (faceHp && !faceHp->formEditorID.empty()) {
+                preferredFaceEdid = faceHp->formEditorID.c_str();
+            }
+        }
+
+        Core::FinalizeExtractedHeadScene(out.scene, preferredFaceEdid);
         if (!out.scene.headMeshIndex.has_value()) {
             for (std::size_t i = 0; i < out.scene.allMeshes.size(); ++i) {
                 const auto& m = out.scene.allMeshes[i];

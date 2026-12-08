@@ -12,9 +12,13 @@
 #include "morwha/state/RegistryTypes.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cctype>
+#include <mutex>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace MORWHA::Engine {
 
@@ -783,6 +787,101 @@ namespace MORWHA::Engine {
             return std::nullopt;
         }
         return ExtractJuvenileInternal(nullptr, childNpc);
+    }
+
+    float ResolveHumanoidHeadDiffuseLuma(
+        RE::TESRace* race,
+        Foundation::Sex sex,
+        RE::TESNPC* optionalNpc) {
+        if (!race || ResolveRaceGroup(race) != Core::RaceGroup::Humanoid) {
+            return 0.0f;
+        }
+
+        auto extractDiffuseFromTxst = [](RE::BGSTextureSet* txst) -> std::string {
+            if (!txst) {
+                return {};
+            }
+            const char* raw = txst->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
+            if (!raw || raw[0] == '\0') {
+                return {};
+            }
+            return BuildTextureVfsPath(raw);
+        };
+
+        std::string vfsPath;
+        if (optionalNpc) {
+            if (optionalNpc->headRelatedData && optionalNpc->headRelatedData->faceDetails) {
+                vfsPath = extractDiffuseFromTxst(optionalNpc->headRelatedData->faceDetails);
+            }
+            if (vfsPath.empty()) {
+                const RE::BGSHeadPart* faceHp =
+                    optionalNpc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+                if (!faceHp) {
+                    faceHp = optionalNpc->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace);
+                }
+                if (faceHp && faceHp->textureSet) {
+                    vfsPath = extractDiffuseFromTxst(faceHp->textureSet);
+                }
+            }
+        }
+
+        if (vfsPath.empty()) {
+            if (const auto* faceRelated = ResolveRaceFaceRelatedData(race, sex)) {
+                vfsPath = extractDiffuseFromTxst(faceRelated->defaultFaceDetailsTextureSet);
+            }
+        }
+        if (vfsPath.empty() && HeadPartPoolIndexer::GetSingleton().IsBuilt()) {
+            const auto prefTopo =
+                HeadPartPoolIndexer::GetSingleton().SelectPreferredTopology(race, sex);
+            if (const auto* pool = HeadPartPoolIndexer::GetSingleton().GetPool(race, sex, prefTopo);
+                pool && pool->primaryFace && pool->primaryFace->textureSet) {
+                vfsPath = extractDiffuseFromTxst(pool->primaryFace->textureSet);
+            }
+        }
+        if (vfsPath.empty()) {
+            return 0.0f;
+        }
+
+        std::string cacheKey;
+        cacheKey.reserve(vfsPath.size());
+        for (const unsigned char ch : vfsPath) {
+            cacheKey.push_back(static_cast<char>(std::tolower(ch)));
+        }
+
+        static std::mutex s_headDiffuseLumaMutex;
+        static std::unordered_map<std::string, float> s_headDiffuseLumaCache;
+        {
+            std::lock_guard lock(s_headDiffuseLumaMutex);
+            if (const auto it = s_headDiffuseLumaCache.find(cacheKey);
+                it != s_headDiffuseLumaCache.end()) {
+                return it->second;
+            }
+        }
+
+        float luma = 0.0f;
+        std::array<std::uint8_t, 148u> hdrBuf{};
+        std::size_t hdrBytesRead = 0u;
+        std::size_t totalFileBytes = 0u;
+        if (ReadVfsFileHeaderAndTotalSize(vfsPath, hdrBuf, hdrBytesRead, totalFileBytes) &&
+            hdrBytesRead >= 128u) {
+            Core::DdsSlicePlan plan{};
+            if (Core::PlanDdsSlice(
+                    std::span<const std::uint8_t>(hdrBuf.data(), hdrBytesRead),
+                    totalFileBytes,
+                    plan,
+                    /*targetDim=*/32u)) {
+                std::vector<std::uint8_t> mipBytes;
+                std::array<std::uint8_t, 32u * 32u * 4u> pixels{};
+                if (ReadVfsFileSlice(vfsPath, plan.fileByteOffset, plan.sliceByteSize, mipBytes) &&
+                    Core::DecodeDdsSlice32x32(plan, mipBytes, pixels)) {
+                    luma = Core::MeasureHeadDiffuseSkinLuma32x32(pixels);
+                }
+            }
+        }
+
+        std::lock_guard lock(s_headDiffuseLumaMutex);
+        const auto [it, _] = s_headDiffuseLumaCache.try_emplace(std::move(cacheKey), luma);
+        return it->second;
     }
 
 }  // namespace MORWHA::Engine

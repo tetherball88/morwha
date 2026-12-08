@@ -31,12 +31,19 @@ namespace MORWHA::Engine {
             return;
         }
 
-        overrideInterface_ =
-            static_cast<SKEE::IOverrideInterface*>(msg.interfaceMap->QueryInterface("Override"));
-        if (overrideInterface_) {
-            MORWHA_LOG_INFO(
-                "SkeeOverlayClient: Connected SKEE Override v{}",
-                overrideInterface_->GetVersion());
+        auto* rawOverride = msg.interfaceMap->QueryInterface("Override");
+        if (rawOverride) {
+            const auto version = rawOverride->GetVersion();
+            if (version >= SKEE::IOverrideInterface::kPluginVersion2) {
+                overrideInterface_ = static_cast<SKEE::IOverrideInterface*>(rawOverride);
+                MORWHA_LOG_INFO("SkeeOverlayClient: Connected SKEE Override v{}", version);
+            } else {
+                MORWHA_LOG_WARN(
+                    "SkeeOverlayClient: SKEE Override v{} is incompatible with IOverrideInterface v{} "
+                    "(pre-v2 RaceMenu / SE 1.5.97 uses a different vtable); disabling SKEE override calls",
+                    version,
+                    static_cast<std::uint32_t>(SKEE::IOverrideInterface::kPluginVersion2));
+            }
         } else {
             MORWHA_LOG_WARN("SkeeOverlayClient: SKEE Override interface unavailable");
         }

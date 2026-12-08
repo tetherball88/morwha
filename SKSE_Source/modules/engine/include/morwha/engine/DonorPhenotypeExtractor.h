@@ -58,4 +58,12 @@ namespace MORWHA::Engine {
     /// Extracts observable visual traits from a static young child TESNPC base record for adult maturation.
     [[nodiscard]] std::optional<ExtractedJuvenileProfile> ExtractJuvenileProfileFromBase(RE::TESNPC* childNpc);
 
+    /// Measures and caches the forehead/cheek mean sRGB diffuse luminance [0..1] for a humanoid
+    /// race/sex (optionally overriding with an NPC's own faceDetails / face headpart diffuse).
+    /// Returns 0.0f for non-humanoid races or when the diffuse texture cannot be decoded.
+    [[nodiscard]] float ResolveHumanoidHeadDiffuseLuma(
+        RE::TESRace* race,
+        Foundation::Sex sex,
+        RE::TESNPC* optionalNpc = nullptr);
+
 }  // namespace MORWHA::Engine
