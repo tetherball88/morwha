@@ -2,7 +2,9 @@
 [size=6][b][color=#d8b263]M.O.R.W.H.A[/color][/b][/size]
 [size=3][i]Mortals On-Demand: Runtime World-Spawning, Heads & Appearance[/i][/size]
 
-[size=3]Skyrim's [b]ESP-free C++23 SKSE64 engine[/b] for runtime procedural NPC synthesis, true two-parent facial genetics, growing children, and load-order-matched beast chimeras.[/size][/center]
+[size=3]Skyrim's [b]ESP-free C++23 SKSE64 engine[/b] for runtime procedural NPC synthesis, true two-parent facial genetics, growing children, and load-order-matched beast chimeras.[/size]
+
+[size=3][b][url=https://github.com/tetherball88/morwha]GitHub Source[/url][/b]  •  [b][url=https://github.com/tetherball88/morwha/blob/main/docs/PLAYER_SETUP_GUIDE.md]Player Setup Guide[/url][/b]  •  [b][url=https://github.com/tetherball88/morwha/blob/main/docs/YOUNG_CHILDREN_GUIDE.md]Young Children Guide[/url][/b]  •  [b][url=https://github.com/tetherball88/morwha/blob/main/docs/MODDER_API_REFERENCE.md]Modder API Docs[/url][/b][/size][/center]
 [center][/center]
 [center][size=2][i][color=#9e9789]Note: All showcase screenshots are raw in-game captures running with DLSS 5 - no AI post-processing or face retouching has been applied.[/color][/i][/size]
 [/center]
@@ -163,8 +165,28 @@ Open the console ([b]~[/b]) to try M.O.R.W.H.A anytime:
 [*][font=Courier New][color=#e8c77b]mspawn set makeup <0.0..2.0|on|off|default>[/color][/font] — Adjust adult female makeup intensity live in-game.[/*]
 [*][font=Courier New][color=#e8c77b]mspawn status[/color][/font] / [font=Courier New][color=#e8c77b]mspawn reload[/color][/font] / [font=Courier New][color=#e8c77b]mspawn diag[/color][/font] — Check detected mods/settings, hot-reload [font=Courier New][color=#e8c77b]MORWHA.ini[/color][/font], or export a diagnostic zip bundle for troubleshooting.[/*]
 [/list]
+Full command reference & flags: [url=https://github.com/tetherball88/morwha/blob/main/docs/CONSOLE_COMMANDS.md][b]Console Commands Guide (GitHub)[/b][/url]
 [/spoiler]
 
-[b][color=#d8b263]For Mod Authors & Integrators (C++ ABI & Papyrus API):[/color][/b]
-[spoiler]
-M.O.R.W.H.A ships with a versioned, zero-link [b]C++ Public ABI[/b] ([font=Courier New][color=#e8c77b]MORWHA_PublicAPI.h[/color][/font]), native [b]Papyrus / JSON bindings[/b] ([font=Courier New][color=#e8c77b]MORWHA.psc[/color][/font]), and automatic runtime mixed-heritage keywords ([font=Courier New][color=#e8c77b]MORWHA_Mix_*[/color][/font], [font=Courier New][color=#e8c77b]MORWHA_Ancestry_*[/color][/font], [font=Courier New][color=#e8c77b]MORWHA_Chimera_Tier*[/color][/font]) attached directly to generated NPCs without editing any vanilla [font=Courier New][color=#e8c77b]TESRace[/color][/font] records. Full integration docs are included on GitHub.[/spoiler]
+[line]
+
+[size=4][b][color=#d8b263]Source Code, Guides & Modder Documentation (GitHub)[/color][/b][/size]
+
+[b]For Players:[/b]
+[list]
+[*][url=https://github.com/tetherball88/morwha/blob/main/docs/PLAYER_SETUP_GUIDE.md][b]Player Setup Guide[/b][/url] — Step-by-step load order, INI tuning, and troubleshooting.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/docs/YOUNG_CHILDREN_GUIDE.md][b]Young Children Setup Guide[/b][/url] — Vanilla, Simple + TK Children, RS Children, Kidmer, BeastHHBB, and maturation tips.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/docs/CHIMERA_REQUIREMENTS.md][b]Tier-2 Beast Chimera Requirements[/b][/url] — Full cosmetic compatibility & auto-detection matrix.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/docs/CONSOLE_COMMANDS.md][b]Console Commands Reference[/b][/url] — Complete [font=Courier New][color=#e8c77b]mspawn[/color][/font] & [font=Courier New][color=#e8c77b]mkid[/color][/font] syntax and reroll parts.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/CHANGELOG.md][b]Full Changelog[/b][/url][/*]
+[/list]
+
+[b]For Mod Authors & Integrators (C++ ABI & Papyrus API):[/b]
+M.O.R.W.H.A ships with a versioned, zero-link [b]C++ Public ABI[/b], native [b]Papyrus / JSON bindings[/b], and automatic runtime mixed-heritage keywords ([font=Courier New][color=#e8c77b]MORWHA_Mix_*[/color][/font], [font=Courier New][color=#e8c77b]MORWHA_Ancestry_*[/color][/font], [font=Courier New][color=#e8c77b]MORWHA_Chimera_Tier*[/color][/font]) attached directly to generated NPCs without editing any vanilla [font=Courier New][color=#e8c77b]TESRace[/color][/font] records.
+[list]
+[*][url=https://github.com/tetherball88/morwha][b]GitHub Repository (Source Code & Releases)[/b][/url][/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/docs/MODDER_API_REFERENCE.md][b]Modder API Reference[/b][/url] — Complete Papyrus, JSON request schema, C++ ABI, and heritage keyword integration guide.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/docs/ARCHITECTURE.md][b]Architecture Guide[/b][/url] — Module layout, synthesis pipeline, DPF persistence, and build instructions.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/SKSE_Source/modules/bridge_c_api/include/MORWHA_PublicAPI.h][b][font=Courier New]MORWHA_PublicAPI.h[/font][/b][/url] — Drop-in C++ zero-link Public ABI header.[/*]
+[*][url=https://github.com/tetherball88/morwha/blob/main/Scripts/Source/MORWHA.psc][b][font=Courier New]MORWHA.psc[/font][/b][/url] — Native Papyrus interface source.[/*]
+[/list]
