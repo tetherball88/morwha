@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version tag to test (e.g. v0.1.0-alpha)"
+        description: "Version tag to release/test (e.g. v1.0.2)"
         required: true
-        default: "v0.1.0-alpha"
+        default: "v1.0.2"
+        type: string
+      nexus_description:
+        description: "Custom Nexus Mods file description (leave empty for default)"
+        required: false
+        default: ""
         type: string
       dry_run:
         description: "Dry run (skip GitHub Release and Nexus Mods upload)"
@@ -185,6 +190,26 @@ jobs:
             mv "out/MORWHA_${TAG}.zip" "out/MORWHA_${CLEAN_VERSION}.zip"
           fi
 
+      - name: Resolve Nexus Mods metadata
+        id: nexus_meta
+        env:
+          INPUT_DESCRIPTION: ${{ inputs.nexus_description }}
+        run: |
+          python3 - <<'PY'
+          import os, uuid
+
+          desc = (os.environ.get("INPUT_DESCRIPTION") or "").strip()
+          if not desc:
+              desc = (
+                  "SKSE mod. Install with SkinStencils file.\n"
+                  "Check description for optional recommended requirements (like cat ears, horns, eyes, tails for hybrids)."
+              )
+
+          delim = f"EOF_{uuid.uuid4().hex}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out_f:
+              out_f.write(f"description<<{delim}\n{desc}\n{delim}\n")
+          PY
+
       - name: Check Nexus Mods configuration
         id: nexus_gate
         env:
@@ -204,14 +229,17 @@ jobs:
         env:
           DRY_FILENAME: out/MORWHA_${{ needs.make-release.outputs.clean_version }}.zip
           DRY_VERSION: ${{ needs.make-release.outputs.clean_version }}
-          DRY_DISPLAY_NAME: M.O.R.W.H.A ${{ needs.make-release.outputs.clean_version }}
+          DRY_DISPLAY_NAME: M.O.R.W.H.A
+          DRY_DESCRIPTION: ${{ steps.nexus_meta.outputs.description }}
           DRY_CHANGELOG: ${{ needs.make-release.outputs.changelog_text }}
         run: |
           echo "=== DRY RUN: Nexus Mods upload skipped ==="
           ls -lh "${DRY_FILENAME}"
           echo "version: ${DRY_VERSION}"
           echo "display_name: ${DRY_DISPLAY_NAME}"
-          echo "--- description & changelog ---"
+          echo "--- description ---"
+          printf '%s\n' "${DRY_DESCRIPTION}"
+          echo "--- changelog ---"
           printf '%s\n' "${DRY_CHANGELOG}"
 
       - name: Upload to Nexus Mods
@@ -224,6 +252,7 @@ jobs:
           filename: out/MORWHA_${{ needs.make-release.outputs.clean_version }}.zip
           version: ${{ needs.make-release.outputs.clean_version }}
           display_name: M.O.R.W.H.A
+          description: ${{ steps.nexus_meta.outputs.description }}
           changelog: ${{ needs.make-release.outputs.changelog_text }}
           category: main
           update_mod_version: true

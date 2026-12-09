@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Stencils pack version (e.g. v1.0.0)"
+        description: "Stencils pack version (e.g. v1.1.0 or 1.1.0)"
         required: true
-        default: "v1.0.0"
+        default: "v1.1.0"
+        type: string
+      nexus_description:
+        description: "Custom Nexus Mods file description (leave empty for default)"
+        required: false
+        default: ""
         type: string
       dry_run:
         description: "Dry run (skip GitHub Release and Nexus Mods upload)"
@@ -26,6 +31,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       clean_version: ${{ steps.meta.outputs.clean_version }}
+      nexus_version: ${{ steps.meta.outputs.nexus_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
       - name: Check out
@@ -46,15 +52,24 @@ jobs:
             RAW="${REF_NAME}"
           fi
           RAW="$(printf '%s' "${RAW}" | tr -d '\r\n' | tr -d ' ')"
-          VERSION="${RAW#stencils-}"
-          if [ -z "${VERSION}" ] || ! printf '%s' "${VERSION}" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+          RAW_NO_PREFIX="${RAW#stencils-}"
+          BASE_VER="$(printf '%s' "${RAW_NO_PREFIX}" | sed -E 's/\.[Ss]tencils$//')"
+          CLEAN_VERSION="${BASE_VER#v}"
+          if [ -z "${CLEAN_VERSION}" ] || ! printf '%s' "${CLEAN_VERSION}" | grep -Eq '^[A-Za-z0-9._-]+$'; then
             echo "Invalid stencils version: '${RAW}'" >&2
             exit 1
           fi
-          CLEAN_VERSION="${VERSION#v}"
+          VERSION="v${CLEAN_VERSION}"
+          NEXUS_VERSION="${CLEAN_VERSION}.Stencils"
+          if [ "${EVENT_NAME}" != "workflow_dispatch" ]; then
+            RELEASE_TAG="${REF_NAME}"
+          else
+            RELEASE_TAG="stencils-${VERSION}"
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "clean_version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=stencils-${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "nexus_version=${NEXUS_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Create SkinStencils zip
         env:
@@ -135,6 +150,23 @@ jobs:
             mv "out/MORWHA_SkinStencils_${VERSION}.zip" "out/MORWHA_SkinStencils_${CLEAN_VERSION}.zip"
           fi
 
+      - name: Resolve Nexus Mods metadata
+        id: nexus_meta
+        env:
+          INPUT_DESCRIPTION: ${{ inputs.nexus_description }}
+        run: |
+          python3 - <<'PY'
+          import os, uuid
+
+          desc = (os.environ.get("INPUT_DESCRIPTION") or "").strip()
+          if not desc:
+              desc = "Install as regular mod with Main file"
+
+          delim = f"EOF_{uuid.uuid4().hex}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out_f:
+              out_f.write(f"description<<{delim}\n{desc}\n{delim}\n")
+          PY
+
       - name: Check Nexus Mods stencils configuration
         id: nexus_gate
         env:
@@ -149,6 +181,24 @@ jobs:
             echo "Nexus Mods stencils file ID/credentials not configured yet; skipping Nexus upload."
           fi
 
+      - name: Dry run (Nexus Mods)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        env:
+          DRY_FILENAME: out/MORWHA_SkinStencils_${{ needs.make-stencils-release.outputs.clean_version }}.zip
+          DRY_VERSION: ${{ needs.make-stencils-release.outputs.nexus_version }}
+          DRY_DISPLAY_NAME: M.O.R.W.H.A - Hybrid Skin Stencils
+          DRY_DESCRIPTION: ${{ steps.nexus_meta.outputs.description }}
+          DRY_CHANGELOG: "Hybrid fur & scale 3D skin stencils pack (${{ needs.make-stencils-release.outputs.nexus_version }})."
+        run: |
+          echo "=== DRY RUN: Nexus Mods upload skipped ==="
+          ls -lh "${DRY_FILENAME}"
+          echo "version: ${DRY_VERSION}"
+          echo "display_name: ${DRY_DISPLAY_NAME}"
+          echo "--- description ---"
+          printf '%s\n' "${DRY_DESCRIPTION}"
+          echo "--- changelog ---"
+          printf '%s\n' "${DRY_CHANGELOG}"
+
       - name: Upload Skin Stencils to Nexus Mods
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && steps.nexus_gate.outputs.ready == 'true' }}
         uses: Nexus-Mods/upload-action@v1.0.0-beta.11
@@ -157,9 +207,10 @@ jobs:
           mod_id: ${{ vars.NEXUSMODS_MOD_ID || secrets.NEXUSMODS_MOD_ID }}
           file_id: ${{ vars.NEXUSMODS_STENCILS_FILE_ID || secrets.NEXUSMODS_STENCILS_FILE_ID }}
           filename: out/MORWHA_SkinStencils_${{ needs.make-stencils-release.outputs.clean_version }}.zip
-          version: ${{ needs.make-stencils-release.outputs.clean_version }}
+          version: ${{ needs.make-stencils-release.outputs.nexus_version }}
           display_name: M.O.R.W.H.A - Hybrid Skin Stencils
-          changelog: "Hybrid fur & scale 3D skin stencils pack (${{ needs.make-stencils-release.outputs.clean_version }})."
+          description: ${{ steps.nexus_meta.outputs.description }}
+          changelog: "Hybrid fur & scale 3D skin stencils pack (${{ needs.make-stencils-release.outputs.nexus_version }})."
           category: main
           update_mod_version: false
           primary_mod_manager_download: false

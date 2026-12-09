@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.2
+
+### Fixed
+- **3D Child Eye-Socket Alignment & Unisex Overhaul Eye Pools**: Anchored child eye pools on each winning child race's `primaryEye`, added 3D head orbital-socket probing (`ProbeHeadEyeSocketRightCenter` / `IsEyeMeshAlignedWithHeadSocket`) to reject forehead- or cheek-displaced adult/vanilla eyeballs on child overhaul heads (automatically repairing misaligned or empty child eye pools from socket-aligned sibling child pools on unisex female-derived setups such as *RS Children*), and marked runtime-cloned child eye headparts valid for both male and female child actors.
+- **Non-Emissive Mortal Child Eye Preference**: Added active emissive glow detection on `EyeMeshProbe` and prioritized non-emissive winning-plugin eyes across child `primaryEye` selection, canonical eye signature harvesting, and sibling pool repair so glowing vampire/supernatural eyes are never picked as default mortal child eyes.
+- **Canonical Child Race Priority & Adult-Head Custom Child Race Filtering**: Tiered child race load-order ranking so canonical `Skyrim.esm` human child races (`0002C659`–`0002C65C`) and races belonging to the active child overhaul plugin family always outrank late-loading ESL follower/quest duplicate child races (for both exact-stem matches and custom `Man` macro-group fallbacks), and skipped non-canonical custom child races that reuse adult humanoid head meshes (`MaleHead.nif` / `FemaleHead.nif` / `*HeadCustomizations.tri`).
+
+---
+
 ## v1.0.1
 
 ### Fixed
