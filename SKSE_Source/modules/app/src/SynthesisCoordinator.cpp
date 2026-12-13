@@ -390,15 +390,35 @@ namespace MORWHA::App {
     }
 
     void SynthesisCoordinator::OnDataLoaded() noexcept {
+        const auto tDataLoadedStart = std::chrono::steady_clock::now();
+        auto elapsedMsSince = [](std::chrono::steady_clock::time_point start) noexcept {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count();
+        };
+
         (void)ReloadSettingsFromIni();
         auto& dpf = Engine::DpfClient::GetSingleton();
         dpf.InitializeAtDataLoaded();
         Engine::Mortal3dSyncService::GetSingleton().RegisterEventSink();
+
+        const auto tHeadPartsStart = std::chrono::steady_clock::now();
         Engine::HeadPartPoolIndexer::GetSingleton().BuildIndex(dpf.IsSmpLoaded());
+        const auto headPartsMs = elapsedMsSince(tHeadPartsStart);
+
+        const auto tChildRacesStart = std::chrono::steady_clock::now();
         Engine::ChildRaceCatalog::GetSingleton().InitializeAtDataLoaded();
+        const auto childRacesMs = elapsedMsSince(tChildRacesStart);
+
+        const auto tChimeraStart = std::chrono::steady_clock::now();
         Engine::ChimeraAccessoryCatalog::GetSingleton().InitializeAtDataLoaded();
+        const auto chimeraMs = elapsedMsSince(tChimeraStart);
+
         Engine::MortalHeritageKeywordService::GetSingleton().InitializeAtDataLoaded();
+
+        const auto tHybridSkinsStart = std::chrono::steady_clock::now();
         Engine::HybridSkinService::GetSingleton().InitializeAtDataLoaded(GetSettings());
+        const auto hybridSkinsMs = elapsedMsSince(tHybridSkinsStart);
+
         Engine::FaceAnchorCatalog::GetSingleton().LoadCatalog();
 
         const std::filesystem::path registryPath(State::kDefaultRegistryPath);
@@ -433,9 +453,11 @@ namespace MORWHA::App {
             hydratedNpcToSlotKey_.clear();
         }
 
+        const auto tGcStart = std::chrono::steady_clock::now();
         if (!registryCorrupt_.load(std::memory_order_acquire)) {
             (void)RunGarbageCollection(/*includeCrossSaveScan=*/true);
         }
+        const auto gcMs = elapsedMsSince(tGcStart);
 
         std::vector<State::DynamicNpcSpec> specsToHydrate;
         {
@@ -443,6 +465,7 @@ namespace MORWHA::App {
             specsToHydrate = specs_;
         }
 
+        const auto tHydrateStart = std::chrono::steady_clock::now();
         if (dpf.IsDpfAvailable() && !registryCorrupt_.load(std::memory_order_acquire)) {
             std::size_t hydratedCount = 0;
             for (const auto& spec : specsToHydrate) {
@@ -485,9 +508,20 @@ namespace MORWHA::App {
                 specsToHydrate.size());
         }
 
+        const auto hydrateMs = elapsedMsSince(tHydrateStart);
         ready_.store(true, std::memory_order_release);
         Engine::BackgroundPrewarmService::GetSingleton().StartAtDataLoaded();
-        MORWHA_LOG_INFO("SynthesisCoordinator: Ready (version={})", Engine::GetInstalledModVersion());
+        const auto totalDataLoadedMs = elapsedMsSince(tDataLoadedStart);
+        MORWHA_LOG_INFO(
+            "SynthesisCoordinator: Ready (version={}, kDataLoaded={} ms [headParts={} ms, childRaces={} ms, chimera={} ms, hybridSkins={} ms, gc={} ms, hydrate={} ms])",
+            Engine::GetInstalledModVersion(),
+            totalDataLoadedMs,
+            headPartsMs,
+            childRacesMs,
+            chimeraMs,
+            hybridSkinsMs,
+            gcMs,
+            hydrateMs);
     }
 
     void SynthesisCoordinator::OnSessionRevert() noexcept {

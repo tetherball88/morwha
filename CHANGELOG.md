@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.3
+
+### Fixed
+- **Large Load Order Startup Bottleneck (`HeadPartPoolIndexer::BuildIndex`)**: Refactored headpart pool indexing from an `O(R x H)` nested scan across all races, topologies, and headparts to an `O(H + P)` preclassified inverted `TESRace*` index (preserving identical pool contents, ordering, and `scriptAddedTempForms` parity), eliminating `O(N^2)` linear deduplication scans during candidate population and caching per-`TESFile*`, per-`BGSListForm*`, and per-candidate geometry/compatibility metadata. Eliminates multi-minute `kDataLoaded` startup stalls on large 3,000+ plugin modlists.
+- **Lazy Adult Bald-Hair & Deferred Mixed-List Child Hair VFS Checks**: Moved adult crown-sparse/bald hair `.nif` inspection (`IsCrownBaldHair`) off the synchronous `kDataLoaded` path to a thread-safe cached lazy check during hair selection, rerolls, and fallbacks, and deferred mixed-list adult-hair 3D dome-clearance checks on child races until a child race's dedicated hair pool is actually empty—eliminating thousands of unnecessary startup `.nif` reads on large hair packs.
+- **Child Race Detection & Startup Telemetry**: Memoized `NordRaceChild` (`0x02C65B:Skyrim.esm`) lookup inside `IsEffectiveChildRace`, cached `validRaces` FormList checks in `BindCompatibleChildChargenMorphs`, and added per-stage millisecond timing breakdowns to `HeadPartPoolIndexer` and `SynthesisCoordinator: Ready` startup logs.
+
+---
+
 ## v1.0.2
 
 ### Fixed

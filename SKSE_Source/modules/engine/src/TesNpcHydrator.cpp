@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -267,10 +268,18 @@ namespace MORWHA::Engine {
                 HeadPartPoolIndexer::EqualsCaseInsensitive(skFile->GetFilename(), "Skyrim.esm") &&
                 race->skin->GetLocalFormID() == kSkinChildFormId) {
                 sharesChildSkin = true;
-            } else if (auto* dh = RE::TESDataHandler::GetSingleton()) {
-                if (const auto* nordChild =
-                        dh->LookupForm<RE::TESRace>(kNordRaceChildFormId, "Skyrim.esm");
-                    nordChild && nordChild->skin == race->skin) {
+            } else {
+                static std::atomic<const RE::TESRace*> s_cachedNordChild{ nullptr };
+                const RE::TESRace* nordChild = s_cachedNordChild.load(std::memory_order_acquire);
+                if (!nordChild) {
+                    if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+                        nordChild = dh->LookupForm<RE::TESRace>(kNordRaceChildFormId, "Skyrim.esm");
+                        if (nordChild) {
+                            s_cachedNordChild.store(nordChild, std::memory_order_release);
+                        }
+                    }
+                }
+                if (nordChild && nordChild->skin == race->skin) {
                     sharesChildSkin = true;
                 }
             }
@@ -606,6 +615,12 @@ namespace MORWHA::Engine {
                 break;
             case RE::BGSHeadPart::HeadPartType::kHair:
                 if (!pool->hairs.empty()) {
+                    const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+                    for (auto* hp : pool->hairs) {
+                        if (hp && !indexer.IsCrownBaldHair(hp)) {
+                            return hp;
+                        }
+                    }
                     return pool->hairs.front();
                 }
                 break;

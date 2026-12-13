@@ -383,12 +383,46 @@ namespace MORWHA::Engine {
                 }
             }
             if (chosen.empty() && pool && !pool->hairs.empty()) {
-                const auto validHairs =
-                    CollectCompatiblePoolRefs(pool->hairs, activeTopology, smpLoaded, isChildSpec);
-                if (const auto pick = PickDifferentFromPool(
-                        validHairs, currentHair, MixPartialSeed(seed.raw(), 0x4A1B0002ull));
-                    !pick.IsEmpty()) {
-                    chosen.push_back(pick);
+                std::vector<std::pair<RE::BGSHeadPart*, State::PluginFormRef>> compatHairs;
+                compatHairs.reserve(pool->hairs.size());
+                for (RE::BGSHeadPart* hp : pool->hairs) {
+                    if (!hp || !HeadPartPoolIndexer::IsPartCompatibleWithTopology(
+                                   hp, activeTopology, smpLoaded, isChildSpec)) {
+                        continue;
+                    }
+                    auto ref = MakePluginFormRef(hp);
+                    if (ref.IsEmpty()) {
+                        continue;
+                    }
+                    const bool dup = std::ranges::any_of(
+                        compatHairs, [&](const auto& entry) { return entry.second == ref; });
+                    if (!dup) {
+                        compatHairs.emplace_back(hp, std::move(ref));
+                    }
+                }
+                if (!compatHairs.empty()) {
+                    std::vector<std::pair<RE::BGSHeadPart*, State::PluginFormRef>> diffHairs;
+                    diffHairs.reserve(compatHairs.size());
+                    for (const auto& entry : compatHairs) {
+                        if (std::ranges::find(currentHair, entry.second) == currentHair.end()) {
+                            diffHairs.push_back(entry);
+                        }
+                    }
+                    const auto& active = !diffHairs.empty() ? diffHairs : compatHairs;
+                    const std::size_t startIdx = static_cast<std::size_t>(
+                        MixPartialSeed(seed.raw(), 0x4A1B0002ull) % active.size());
+                    const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+                    State::PluginFormRef picked = active[startIdx].second;
+                    for (std::size_t step = 0u; step < active.size(); ++step) {
+                        const auto& cand = active[(startIdx + step) % active.size()];
+                        if (!indexer.IsCrownBaldHair(cand.first)) {
+                            picked = cand.second;
+                            break;
+                        }
+                    }
+                    if (!picked.IsEmpty()) {
+                        chosen.push_back(std::move(picked));
+                    }
                 }
             }
             if (!chosen.empty()) {

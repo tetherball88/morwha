@@ -588,10 +588,41 @@ namespace MORWHA::Engine {
                 eyeSelectMs =
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tEyeSelStart).count();
             }
-            appendChosenPart(pickFromVec(
-                pool ? pool->hairs : kEmptyPartPool,
-                RE::BGSHeadPart::HeadPartType::kHair,
-                true));
+            auto pickNonBaldHair = [&]() -> RE::BGSHeadPart* {
+                if (!pool || pool->hairs.empty()) {
+                    return FindFallbackHeadPart(
+                        RE::BGSHeadPart::HeadPartType::kHair,
+                        chosenTopology,
+                        presetNpc,
+                        targetRace,
+                        faceRelated,
+                        targetSex,
+                        smpLoaded);
+                }
+                const auto& hairs = pool->hairs;
+                const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+                std::uniform_int_distribution<std::size_t> dist(0, hairs.size() - 1);
+                const std::size_t firstIdx = dist(rng);
+                RE::BGSHeadPart* firstPick = hairs[firstIdx];
+                if (!indexer.IsCrownBaldHair(firstPick)) {
+                    return firstPick;
+                }
+                constexpr std::size_t kRandomRetries = 8u;
+                for (std::size_t attempt = 0u; attempt < kRandomRetries; ++attempt) {
+                    RE::BGSHeadPart* cand = hairs[dist(rng)];
+                    if (cand && !indexer.IsCrownBaldHair(cand)) {
+                        return cand;
+                    }
+                }
+                for (std::size_t step = 1u; step < hairs.size(); ++step) {
+                    RE::BGSHeadPart* cand = hairs[(firstIdx + step) % hairs.size()];
+                    if (cand && !indexer.IsCrownBaldHair(cand)) {
+                        return cand;
+                    }
+                }
+                return firstPick;
+            };
+            appendChosenPart(pickNonBaldHair());
             {
                 std::vector<RE::BGSHeadPart*> otherCompatBrows;
                 const std::vector<RE::BGSHeadPart*>* browPoolPtr =

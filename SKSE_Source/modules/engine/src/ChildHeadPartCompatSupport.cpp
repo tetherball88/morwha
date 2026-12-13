@@ -46,17 +46,34 @@ namespace MORWHA::Engine {
             return race->GetLocalFormID();
         }
 
-        [[nodiscard]] bool IsChildExclusiveValidRacesList(const RE::BGSListForm* validRaces) noexcept {
+        [[nodiscard]] bool IsChildExclusiveValidRacesListCached(
+            const RE::BGSListForm* validRaces,
+            std::unordered_map<const RE::BGSListForm*, bool>& listCache,
+            std::unordered_map<const RE::TESRace*, bool>& childRaceCache) {
             if (!validRaces || validRaces->forms.empty()) {
                 return false;
             }
+            if (const auto it = listCache.find(validRaces); it != listCache.end()) {
+                return it->second;
+            }
+            bool allChild = true;
             for (const auto* form : validRaces->forms) {
                 const auto* r = form ? form->As<RE::TESRace>() : nullptr;
-                if (!r || !IsEffectiveChildRace(r)) {
-                    return false;
+                if (!r) {
+                    allChild = false;
+                    break;
+                }
+                auto [rIt, inserted] = childRaceCache.try_emplace(r, false);
+                if (inserted) {
+                    rIt->second = IsEffectiveChildRace(r);
+                }
+                if (!rIt->second) {
+                    allChild = false;
+                    break;
                 }
             }
-            return true;
+            listCache.emplace(validRaces, allChild);
+            return allChild;
         }
 
         [[nodiscard]] bool VfsMeshHasBytes(std::string_view rawModel) {
@@ -125,8 +142,14 @@ namespace MORWHA::Engine {
         // reference kChargenMorph .tri assets for kFace (slot 0), kEyes (slot 1), and kMisc (slot 2).
         std::vector<RE::TESRace*> manChildRaces;
         std::unordered_set<const RE::TESRace*> mortalChildRaces;
+        std::unordered_map<const RE::TESRace*, bool> childRaceCache;
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
-            if (!race || race->IsDeleted() || !IsEffectiveChildRace(race) ||
+            if (!race || race->IsDeleted()) {
+                continue;
+            }
+            const bool isChild = IsEffectiveChildRace(race);
+            childRaceCache.emplace(race, isChild);
+            if (!isChild ||
                 !race->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead) ||
                 race->HasKeywordID(kActorTypeUndeadKeywordFormId) ||
                 race->HasKeywordID(kActorTypeGhostKeywordFormId)) {
@@ -222,12 +245,14 @@ namespace MORWHA::Engine {
                 }
             }
         }
+        std::unordered_map<const RE::BGSListForm*, bool> childExclusiveListCache;
         for (auto* hp : dataHandler->GetFormArray<RE::BGSHeadPart>()) {
             if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
                 MapHeadPartTypeToSlot(hp->type.get()) < 0 || !hp->validRaces) {
                 continue;
             }
-            if (IsChildExclusiveValidRacesList(hp->validRaces)) {
+            if (IsChildExclusiveValidRacesListCached(
+                    hp->validRaces, childExclusiveListCache, childRaceCache)) {
                 considerPart(hp);
             }
         }

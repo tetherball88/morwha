@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -103,6 +104,10 @@ namespace MORWHA::Engine {
             Foundation::Sex sex,
             Foundation::TopologyPool topology) const noexcept;
 
+        /// Lazily checks whether a hair BGSHeadPart mesh is crown-sparse / bald, caching results
+        /// by normalized mesh path (thread-safe). Avoids reading thousands of hair .nifs at kDataLoaded.
+        [[nodiscard]] bool IsCrownBaldHair(const RE::BGSHeadPart* hp) const;
+
         [[nodiscard]] bool IsCompatibleIndexedEyeForRace(
             const RE::BGSHeadPart* eyePart,
             const RE::TESRace* targetRace,
@@ -157,6 +162,8 @@ namespace MORWHA::Engine {
         std::unordered_map<std::uint64_t, std::array<std::vector<std::int32_t>, 4>> nativeMorphPresets_{};
         std::unordered_map<std::uint64_t, std::vector<Foundation::FaceMorphVector>> childNativeMorphSamples_{};
         std::vector<std::string> humanoidChargenTris_{};
+        mutable std::mutex crownBaldHairMutex_{};
+        mutable std::unordered_map<std::string, bool> crownBaldHairCache_{};
         bool built_{ false };
         bool highPolyHeadAvailable_{ false };
     };
