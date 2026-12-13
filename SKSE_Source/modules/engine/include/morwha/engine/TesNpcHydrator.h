@@ -16,6 +16,7 @@
 namespace RE {
     class Actor;
     class TESNPC;
+    class TESObjectARMO;
 }
 
 namespace MORWHA::Engine {
@@ -44,6 +45,10 @@ namespace MORWHA::Engine {
     /// strip Flag::kChild while retaining juvenile stature and child race markers.
     [[nodiscard]] bool IsEffectiveChildRace(const RE::TESRace* race) noexcept;
 
+    [[nodiscard]] bool HasPelvisSlotOrTngKeyword(const RE::TESObjectARMO* skin) noexcept;
+    [[nodiscard]] bool IsAdultHumanoidHeadPart(const RE::BGSHeadPart* facePart) noexcept;
+    [[nodiscard]] bool HasAdultRaceBodyOrHeadSignature(const RE::TESRace* race) noexcept;
+
     [[nodiscard]] RE::TESRace::FaceRelatedData* ResolveRaceFaceRelatedData(
         RE::TESRace* race,
         Foundation::Sex sex) noexcept;
@@ -57,7 +62,7 @@ namespace MORWHA::Engine {
         bool allowChildRace = false) noexcept;
 
     /// Populates exact vanilla Skyrim.esm / HearthFires.esm child archetype, AI, and RPG defaults
-    /// (Child class 0x013279, seeded ChildOutfit01..05, Cowardly/Unaggressive/NoCrime, level 4, non-essential).
+    /// (Child class 0x013279, seeded ChildOutfit01..05, Cowardly/Unaggressive/NoCrime, level 4, essential).
     void ApplyVanillaChildDefaultsToSpec(State::DynamicNpcSpec& spec);
 
     [[nodiscard]] const RE::TESRace::FaceRelatedData::TintAsset* FindRaceTintAsset(

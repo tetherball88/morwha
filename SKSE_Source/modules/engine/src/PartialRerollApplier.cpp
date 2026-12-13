@@ -283,8 +283,10 @@ namespace MORWHA::Engine {
         }
 
         const State::DynamicNpcSpec originalSpec = ioSpec;
-        const bool isChildSpec =
-            (ioSpec.ageBracket == Foundation::AgeBracket::Child) || IsEffectiveChildRace(targetRace);
+        const bool isChildSpec = IsEffectiveChildRace(targetRace);
+        if (!isChildSpec && ioSpec.ageBracket == Foundation::AgeBracket::Child) {
+            ioSpec.ageBracket = Foundation::AgeBracket::YoungAdult;
+        }
         const Core::RaceGroup primaryGroup = ResolveRaceGroup(targetRace);
         const bool isBeastRace =
             (primaryGroup == Core::RaceGroup::Khajiit || primaryGroup == Core::RaceGroup::Argonian);

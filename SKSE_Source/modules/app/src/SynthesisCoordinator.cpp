@@ -401,6 +401,8 @@ namespace MORWHA::App {
         dpf.InitializeAtDataLoaded();
         Engine::Mortal3dSyncService::GetSingleton().RegisterEventSink();
 
+        Engine::ChildRaceCatalog::GetSingleton().InitializeSafetySetsAtDataLoaded();
+
         const auto tHeadPartsStart = std::chrono::steady_clock::now();
         Engine::HeadPartPoolIndexer::GetSingleton().BuildIndex(dpf.IsSmpLoaded());
         const auto headPartsMs = elapsedMsSince(tHeadPartsStart);
@@ -462,6 +464,54 @@ namespace MORWHA::App {
         std::vector<State::DynamicNpcSpec> specsToHydrate;
         {
             std::lock_guard lock(registryMutex_);
+            bool healedMismatchedChildAge = false;
+            for (auto& spec : specs_) {
+                if (spec.ageBracket != Foundation::AgeBracket::Child) {
+                    continue;
+                }
+                auto* resolvedRace = Engine::ResolvePluginForm<RE::TESRace>(spec.raceRef);
+                if (!resolvedRace || Engine::IsEffectiveChildRace(resolvedRace)) {
+                    continue;
+                }
+                MORWHA_LOG_WARN(
+                    "SynthesisCoordinator: Self-healing legacy AgeBracket::Child on non-child race {:08X} ('{}') for '{}' -> YoungAdult",
+                    resolvedRace->GetFormID(),
+                    resolvedRace->GetFormEditorID() ? resolvedRace->GetFormEditorID() : "",
+                    spec.slotKey);
+                spec.ageBracket = Foundation::AgeBracket::YoungAdult;
+                if (Engine::HeadPartPoolIndexer::EqualsCaseInsensitive(
+                        spec.voiceTypeRef.plugin, "Skyrim.esm") &&
+                    (spec.voiceTypeRef.localId == 0x013AE8u ||
+                     spec.voiceTypeRef.localId == 0x013AE9u)) {
+                    spec.voiceTypeRef = {};
+                }
+                if (Engine::HeadPartPoolIndexer::EqualsCaseInsensitive(
+                        spec.npcClassRef.plugin, "Skyrim.esm") &&
+                    spec.npcClassRef.localId == 0x013279u) {
+                    spec.npcClassRef = {};
+                }
+                if ((Engine::HeadPartPoolIndexer::EqualsCaseInsensitive(
+                         spec.defaultOutfitRef.plugin, "Skyrim.esm") &&
+                     (spec.defaultOutfitRef.localId == 0x06D92Eu ||
+                      spec.defaultOutfitRef.localId == 0x0958ACu ||
+                      spec.defaultOutfitRef.localId == 0x0958C1u)) ||
+                    (Engine::HeadPartPoolIndexer::EqualsCaseInsensitive(
+                         spec.defaultOutfitRef.plugin, "HearthFires.esm") &&
+                     (spec.defaultOutfitRef.localId == 0x000C4Cu ||
+                      spec.defaultOutfitRef.localId == 0x000C4Du))) {
+                    spec.defaultOutfitRef = {};
+                }
+                healedMismatchedChildAge = true;
+            }
+            if (healedMismatchedChildAge && !registryCorrupt_.load(std::memory_order_acquire)) {
+                std::string healErr;
+                if (!State::SaveRegistryAtomic(registryPath, specs_, &healErr)) {
+                    MORWHA_LOG_ERROR(
+                        "SynthesisCoordinator: Failed saving self-healed registry '{}': {}",
+                        registryPath.string(),
+                        healErr);
+                }
+            }
             specsToHydrate = specs_;
         }
 
@@ -1141,11 +1191,46 @@ namespace MORWHA::App {
         }
 
         bool visualHeadDirty = false;
+        if (updatedSpec.ageBracket == Foundation::AgeBracket::Child) {
+            RE::TESRace* curRace = Engine::ResolvePluginForm<RE::TESRace>(updatedSpec.raceRef);
+            if (!curRace) {
+                curRace = targetActor->GetRace();
+            }
+            if (curRace && !Engine::IsEffectiveChildRace(curRace)) {
+                updatedSpec.ageBracket = Foundation::AgeBracket::YoungAdult;
+                if (Engine::HeadPartPoolIndexer::EqualsCaseInsensitive(
+                        updatedSpec.voiceTypeRef.plugin, "Skyrim.esm") &&
+                    (updatedSpec.voiceTypeRef.localId == 0x013AE8u ||
+                     updatedSpec.voiceTypeRef.localId == 0x013AE9u)) {
+                    updatedSpec.voiceTypeRef = {};
+                }
+            }
+        }
         if (request.ageBracket.has_value() &&
             *request.ageBracket != Foundation::AgeBracket::Auto) {
             RE::TESRace* resolvedRace = Engine::ResolvePluginForm<RE::TESRace>(updatedSpec.raceRef);
             if (!resolvedRace) {
                 resolvedRace = targetActor->GetRace();
+            }
+            const bool raceIsChild = resolvedRace && Engine::IsEffectiveChildRace(resolvedRace);
+            if (*request.ageBracket == Foundation::AgeBracket::Child && !raceIsChild) {
+                MORWHA_LOG_ERROR(
+                    "UpdateMortal: Rejecting AgeBracket::Child for '{}' (actor {:08X}) on non-child race {:08X} ('{}')",
+                    updatedSpec.slotKey,
+                    targetActor->GetFormID(),
+                    resolvedRace ? resolvedRace->GetFormID() : 0u,
+                    (resolvedRace && resolvedRace->GetFormEditorID()) ? resolvedRace->GetFormEditorID() : "");
+                return false;
+            }
+            if (*request.ageBracket != Foundation::AgeBracket::Child && raceIsChild) {
+                MORWHA_LOG_ERROR(
+                    "UpdateMortal: Rejecting adult AgeBracket {} for '{}' (actor {:08X}) on child race {:08X} ('{}'); use GrowUpMortal instead",
+                    static_cast<unsigned>(*request.ageBracket),
+                    updatedSpec.slotKey,
+                    targetActor->GetFormID(),
+                    resolvedRace->GetFormID(),
+                    resolvedRace->GetFormEditorID() ? resolvedRace->GetFormEditorID() : "");
+                return false;
             }
             const auto* faceRelated =
                 resolvedRace ? Engine::ResolveRaceFaceRelatedData(resolvedRace, updatedSpec.sex) : nullptr;
@@ -1329,16 +1414,23 @@ namespace MORWHA::App {
             }
         }
 
-        const Foundation::AgeBracket targetAgeBracket =
-            (!isPartialReroll && request.ageBracketOverride != Foundation::AgeBracket::Auto)
-                ? request.ageBracketOverride
-                : existingSpec.ageBracket;
-
         RE::TESRace* lockedCurrentRace =
             Engine::ResolvePluginForm<RE::TESRace>(existingSpec.raceRef);
         if (!lockedCurrentRace) {
             lockedCurrentRace = targetActor->GetRace();
         }
+
+        const Foundation::AgeBracket sanitizedExistingAge =
+            (existingSpec.ageBracket == Foundation::AgeBracket::Child &&
+             lockedCurrentRace != nullptr &&
+             !Engine::IsEffectiveChildRace(lockedCurrentRace))
+                ? Foundation::AgeBracket::YoungAdult
+                : existingSpec.ageBracket;
+
+        const Foundation::AgeBracket targetAgeBracket =
+            (!isPartialReroll && request.ageBracketOverride != Foundation::AgeBracket::Auto)
+                ? request.ageBracketOverride
+                : sanitizedExistingAge;
 
         const std::string resolvedName =
             !request.nameOverride.empty()
@@ -1849,8 +1941,7 @@ namespace MORWHA::App {
                 currentChildRace = childActor ? childActor->GetRace() : childBaseNpc->GetRace();
             }
             const bool isChildMortal =
-                (existingSpec.ageBracket == Foundation::AgeBracket::Child) ||
-                Engine::IsEffectiveChildRace(currentChildRace);
+                currentChildRace != nullptr && Engine::IsEffectiveChildRace(currentChildRace);
             if (!isChildMortal) {
                 MORWHA_LOG_WARN(
                     "GrowUpMortal: MORWHA mortal '{}' ({:08X}) is already an adult; use UpdateMortal to change adult age",

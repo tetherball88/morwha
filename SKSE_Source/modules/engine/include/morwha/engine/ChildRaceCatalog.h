@@ -8,10 +8,13 @@
 #include <cstddef>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace RE {
+    class BGSHeadPart;
     class NiNode;
+    class TESObjectARMO;
     class TESRace;
 }
 
@@ -36,6 +39,7 @@ namespace MORWHA::Engine {
     public:
         static ChildRaceCatalog& GetSingleton() noexcept;
 
+        void InitializeSafetySetsAtDataLoaded();
         void InitializeAtDataLoaded();
 
         [[nodiscard]] bool IsInitialized() const noexcept { return initialized_; }
@@ -47,6 +51,10 @@ namespace MORWHA::Engine {
         [[nodiscard]] bool IsIndexedMortalChildRace(
             const RE::TESRace* race,
             Foundation::Sex sex) const noexcept;
+
+        [[nodiscard]] bool IsSharedNonChildSkin(const RE::TESObjectARMO* skin) const noexcept;
+        [[nodiscard]] bool IsHostileNonPlayableRace(const RE::TESRace* race) const noexcept;
+        [[nodiscard]] bool IsKnownAdultFaceHeadPart(const RE::BGSHeadPart* facePart) const noexcept;
 
         [[nodiscard]] bool HasDynamicChargenTri(
             const RE::TESRace* race,
@@ -105,9 +113,16 @@ namespace MORWHA::Engine {
         ChildRaceCatalog() = default;
 
         mutable std::mutex mutex_{};
+        mutable std::mutex safetySetsMutex_{};
+        bool safetySetsInitialized_{ false };
         bool initialized_{ false };
         std::vector<IndexedChildRaceInfo> entries_{};
         std::vector<RE::NiNode*> pinnedSkeletonPrototypes_{};
+        std::unordered_set<const RE::TESObjectARMO*> sharedNonChildSkins_{};
+        std::unordered_set<const RE::TESRace*> hostileNonPlayableRaces_{};
+        std::unordered_set<const RE::BGSHeadPart*> adultFaceParts_{};
+        std::unordered_set<std::string> adultFaceModels_{};
+        std::unordered_set<std::string> adultFaceTris_{};
     };
 
 }  // namespace MORWHA::Engine

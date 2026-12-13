@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.4
+
+### Changed
+- **MORWHA No Longer Modifies Any Race Flags or Restores Stripped Child Flags Globally**: MORWHA now treats all vanilla and modded race records and shared body skins as strictly read-only and **never** alters Skyrim's Child race flag in memory. Previously, MORWHA attempted to globally restore the Child race flag and apply adult-mod exclusions across all child races whose Child flag had been removed by playable-child overhauls—doing that globally was out of scope for MORWHA and caused unintended side effects on other mods. MORWHA now applies child protections (essential status and *The New Gentleman* exclusions) strictly to **MORWHA's own spawned children**; if you use a playable-child overhaul that removes Skyrim's Child flag from races, rely on that overhaul's own compatibility patches for non-MORWHA children when needed.
+
+### Fixed
+- **Quest Enemies, Bosses & Wildlife No Longer Misidentified as Children**: Fixed a bug in v1.0.3 where certain modded quest enemies, bosses, and juvenile wildlife (such as in *Vigilant*, *Penitus Oculatus*, *Glenmoril*, and animal overhauls) could be misclassified as children and become unkillable in combat.
+- **Adult Body & *The New Gentleman* Skins No Longer Blocked**: Fixed shared adult body skins being accidentally tagged with child safety exclusions, restoring normal *The New Gentleman* behavior on adult NPCs.
+- **Playable Child Overhaul Detection, Custom Races & Spawned Child Protection**: Fixed playable child race packs (such as *RS Elven and Beast Children* and playable *RS Children* setups) failing to register as available child races when installed alongside certain quest mods or causing custom playable/petite adult races to lose adult head and body detection, and made MORWHA-spawned children essential by default so they remain protected from combat damage on playable child overhauls until grown into adults.
+- **Automatic Repair for Adult NPCs Stuck with Child Age Settings**: Existing saves where an adult MORWHA NPC was accidentally assigned a child age setting in v1.0.3 are now automatically repaired on load, restoring their adult voice, outfit, and reroll behavior.
+
+---
+
 ## v1.0.3
 
 ### Fixed

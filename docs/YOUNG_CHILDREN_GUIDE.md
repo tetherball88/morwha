@@ -55,8 +55,8 @@ M.O.R.W.H.A indexes every installed child race at startup (`kDataLoaded`) and re
 
 ### Automatic Startup Protections (All 3 Ecosystems)
 At `kDataLoaded`, M.O.R.W.H.A automatically handles the most common child-mod edge cases in RAM:
-- **Playable-child `kChild` restoration**: If a child pack strips `RACE_DATA::Flag::kChild` to make children playable (e.g., *RS Children* Playable option or *RS Elven and Beast Children*), M.O.R.W.H.A restores `kChild` in RAM so child invulnerability, SPID (`-C`), and adult animation frameworks never treat children as adults.
-- **The New Gentleman (`TNG`) safety**: Automatically adds `TNG_Ignored` to all detected child races/skins and strips `Slot 52` (`kModPelvisSecondary`) addons from child skins.
+- **Playable-child recognition (read-only on third-party races)**: M.O.R.W.H.A detects both standard `kChild` races and Playable-Child overhauls (such as *RS Children* Playable or *RS Elven and Beast Children*) for its own synthesis catalog without modifying third-party `TESRace` flags or shared skins.
+- **The New Gentleman (`TNG`) safety on MORWHA children**: Automatically tags MORWHA-spawned child `TESNPC`s with `TNG_Ignored` + `TNG_Excluded` (and MORWHA's own runtime-cloned child skins with `TNG_Ignored`) and strips `Slot 52` (`kModPelvisSecondary`) addons from MORWHA child NPCs. Third-party race/overhaul compatibility with TNG or other frameworks remains controlled by your load order's own patches.
 - **Automatic `.tri` morph binding**: Detects child `kFace`/`kEyes`/`kMisc` head parts lacking a `kChargenMorph` `.tri` (such as *Kidmer*) and binds the installed human child `chargen.tri` whenever vertex topology matches.
 - **Diffuse-compensated hair tinting**: Automatically compensates dark or warm-tinted child hair diffuses (such as `Vanilla Hair - Salt and Wind`'s `HairLong.dds`) so a child's hair color matches their parents and their grown-up adult self.
 - **Boy vs. girl facial structure & clean skin**: Applies subtle sex-aware jaw/chin/brow proportions so sons and daughters look distinct even on unisex child head meshes, and weights clean skin (~84%) over freckles (~16%) while excluding rough/dirty head variants.
@@ -97,7 +97,7 @@ Install in this exact order (lower items win file conflicts in MO2 / Vortex):
 | **3** | **Modlist Patches** | Your RS Children NPC / quest patches *(e.g. AI Overhaul, USSEP, etc.)* | Patch `.esp`s | As needed by your load order |
 
 #### Setup Notes & Automatic MORWHA Integration
-- **Playable vs. Non-Playable FOMOD**: Both options in *RS Children Overhaul* (and *RS Elven and Beast Children*, which strips `kChild` to make child races playable) work out of the box. M.O.R.W.H.A automatically restores `RACE_DATA::Flag::kChild` and adds `TNG_Ignored` at startup.
+- **Playable vs. Non-Playable FOMOD**: Both options in *RS Children Overhaul* (and *RS Elven and Beast Children*, which strips `kChild` to make child races playable) are recognized by M.O.R.W.H.A for child synthesis without modifying third-party `TESRace` flags; M.O.R.W.H.A applies `TNG_Ignored` + `TNG_Excluded` directly onto its own spawned child `TESNPC`s.
 - **Automatic Child Tail-Bone Splicing**: RS Children ships custom child skeletons (`skeletonkids.nif`) that lack `TailBone01`–`TailBone05`. At `kDataLoaded`, M.O.R.W.H.A automatically splices `TailBone01`–`TailBone05` into a loose VFS override (creating a `.morwha_orig` backup if a loose file already exists) and patches any pre-cached `BSModelDB` prototype in RAM — so animated Khajiit/Argonian tails work on the **very first launch** without restarting.
 - **Model-Space Hybrid Skins**: M.O.R.W.H.A detects RS Children's `996v` mesh and `_msn.dds` maps (`childUv=[F=rsc, M=rsc]`) and binds its dedicated `hum_child_rsc_*` stencils automatically.
 - **Do Not Mix**: Do not install *TK Children*, *Simple Children*, or *Kidmer* alongside RS Children.

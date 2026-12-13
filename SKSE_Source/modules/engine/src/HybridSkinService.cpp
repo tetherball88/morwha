@@ -34,7 +34,7 @@ namespace MORWHA::Engine {
         constexpr std::uint32_t kArgonianRaceFormId = 0x013740u;
         constexpr std::uint32_t kSkinNakedFormId = 0x000D64u;
         constexpr std::uint32_t kSkinNakedBeastFormId = 0x069CE3u;
-        constexpr std::uint32_t kNakedChildFormId = 0x06C5FDu;
+        constexpr std::uint32_t kNordRaceChildFormId = 0x02C65Bu;
 
         [[nodiscard]] std::string ToLowerAscii(std::string_view sv) {
             std::string out;
@@ -1732,13 +1732,26 @@ namespace MORWHA::Engine {
         // Safety fallback if effectiveBaseSkin was an unpopulated runtime shell (e.g. TNG_PreSkin):
         if (clonedBodyCount == 0u || clonedHandsCount == 0u) {
             if (auto* dataHandler = RE::TESDataHandler::GetSingleton()) {
-                const BaseSkinFamily fam = FamilyForCoatGroup(coat->group);
-                const std::uint32_t fallbackFormId = IsEffectiveChildRace(resolvedRace)
-                    ? kNakedChildFormId
-                    : ((fam == BaseSkinFamily::Humanoid) ? kSkinNakedFormId : kSkinNakedBeastFormId);
-                if (auto* vanillaSkin = dataHandler->LookupForm<RE::TESObjectARMO>(fallbackFormId, "Skyrim.esm");
-                    vanillaSkin && vanillaSkin != effectiveBaseSkin) {
-                    appendHybridizedAddonsFrom(vanillaSkin, /*onlyCoreBodyHandsFeet=*/true);
+                RE::TESObjectARMO* fallbackSkin = nullptr;
+                if (IsEffectiveChildRace(resolvedRace)) {
+                    if (const auto* nordChild =
+                            dataHandler->LookupForm<RE::TESRace>(kNordRaceChildFormId, "Skyrim.esm");
+                        nordChild && nordChild->skin) {
+                        fallbackSkin = nordChild->skin;
+                    }
+                    if (!fallbackSkin) {
+                        fallbackSkin =
+                            dataHandler->LookupForm<RE::TESObjectARMO>(kSkinNakedFormId, "Skyrim.esm");
+                    }
+                } else {
+                    const BaseSkinFamily fam = FamilyForCoatGroup(coat->group);
+                    const std::uint32_t fallbackFormId =
+                        (fam == BaseSkinFamily::Humanoid) ? kSkinNakedFormId : kSkinNakedBeastFormId;
+                    fallbackSkin =
+                        dataHandler->LookupForm<RE::TESObjectARMO>(fallbackFormId, "Skyrim.esm");
+                }
+                if (fallbackSkin && fallbackSkin != effectiveBaseSkin) {
+                    appendHybridizedAddonsFrom(fallbackSkin, /*onlyCoreBodyHandsFeet=*/true);
                 }
             }
         }

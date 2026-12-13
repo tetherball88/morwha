@@ -193,6 +193,11 @@ namespace MORWHA::Engine {
         Foundation::Sex targetSex,
         Foundation::AgeBracket effectiveBracket,
         Foundation::Seed64 seed) {
+        if (effectiveBracket == Foundation::AgeBracket::Child &&
+            targetRace != nullptr &&
+            !IsEffectiveChildRace(targetRace)) {
+            effectiveBracket = Foundation::AgeBracket::YoungAdult;
+        }
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         std::vector<RE::BGSVoiceType*> validPool;
         validPool.reserve(10u);
@@ -471,8 +476,13 @@ namespace MORWHA::Engine {
             return;
         }
 
-        const Foundation::AgeBracket effectiveBracket =
+        Foundation::AgeBracket effectiveBracket =
             Core::ResolveAgeBracket(spec.ageBracket, spec.donorMode, spec.seed);
+        if (effectiveBracket == Foundation::AgeBracket::Child &&
+            targetNpc->race != nullptr &&
+            !IsEffectiveChildRace(targetNpc->race)) {
+            effectiveBracket = Foundation::AgeBracket::YoungAdult;
+        }
         const bool wantYoung =
             (effectiveBracket == Foundation::AgeBracket::Auto ||
              effectiveBracket == Foundation::AgeBracket::YoungAdult);

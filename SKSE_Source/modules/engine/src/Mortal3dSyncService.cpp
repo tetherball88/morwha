@@ -502,11 +502,7 @@ namespace MORWHA::Engine {
                     const auto tSyncStart = std::chrono::steady_clock::now();
                     applyingSync_.store(true, std::memory_order_release);
                     if (npc->race && IsEffectiveChildRace(npc->race)) {
-                        if (!npc->race->data.flags.all(RE::RACE_DATA::Flag::kChild)) {
-                            npc->race->data.flags.set(RE::RACE_DATA::Flag::kChild);
-                        }
-                        if (npc->skin &&
-                            npc->skin->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary)) {
+                        if (npc->skin && HasPelvisSlotOrTngKeyword(npc->skin)) {
                             npc->skin = nullptr;
                             actorPtr->DoReset3D(true);
                             applyingSync_.store(false, std::memory_order_release);

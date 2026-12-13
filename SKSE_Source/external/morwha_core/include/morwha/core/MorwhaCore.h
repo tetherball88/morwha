@@ -96,6 +96,16 @@ namespace MORWHA::Core {
 
     struct ChildRaceIdentityProbe {
         bool hasChildFlag{ false };
+        bool hasFaceGenHead{ true };
+        bool hasFaceRelatedData{ true };
+        bool isPlayable{ false };
+        bool hasHumanoidRigOrNpcKeyword{ true };
+        bool isNonMortalCreatureOrGhost{ false };
+        bool isUndead{ false };
+        bool isVampire{ false };
+        bool usesSharedAdultSkin{ false };
+        bool hasAdultBodyOrHeadSignature{ false };
+        bool hasHostileNpcUsers{ false };
         std::uint32_t ownSkyrimLocalId{ 0u };
         float maleHeight{ 1.0f };
         float femaleHeight{ 1.0f };

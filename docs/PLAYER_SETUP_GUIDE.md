@@ -32,7 +32,7 @@ Install in this order (bottom overwrites top):
 2. **[RS Elven and Beast Children](https://www.nexusmods.com/skyrimspecialedition/mods/24901)** *(Recommended — adds Elf, Orc, Khajiit, and Argonian children in one mod. Its `RSChildren.esp` replaces the base one; keep `RSkyrimChildren.esm` enabled.)*
 3. Any RS Children patches needed by your modlist (USSEP, AI Overhaul, etc.).
 
-- **Good to know:** Both Playable and Non-Playable options work — M.O.R.W.H.A automatically keeps children marked as children (and safe from adult/TNG mods) and automatically patches RS Children's skeleton so chimera tails animate on your very first launch.
+- **Good to know:** Both Playable and Non-Playable options work for M.O.R.W.H.A child spawning without modifying third-party race records — M.O.R.W.H.A applies essential status and *The New Gentleman* exclusions directly to its own spawned children (for non-MORWHA children on Playable child overhauls, rely on that overhaul's own compatibility patches if needed) and automatically patches RS Children's skeleton so chimera tails animate on your very first launch.
 
 ### Option C — Simple Children + TK Children
 Install in this order (bottom overwrites top):

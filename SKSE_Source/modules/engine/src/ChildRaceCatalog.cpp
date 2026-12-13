@@ -5,6 +5,7 @@
 #include "morwha/engine/TesNpcHydrator.h"
 #include "morwha/engine/VfsAssetReader.h"
 
+#include <RE/B/BGSListForm.h>
 #include <RE/B/BSModelDB.h>
 #include <RE/N/NiNode.h>
 #include <nlohmann/json.hpp>
@@ -16,14 +17,25 @@
 #include <format>
 #include <fstream>
 #include <string_view>
+#include <unordered_map>
 
 namespace MORWHA::Engine {
 
     namespace {
 
+        constexpr RE::FormID kActorTypeNpcKeywordFormId = 0x013794u;
+        constexpr RE::FormID kActorTypeCreatureKeywordFormId = 0x013795u;
         constexpr RE::FormID kActorTypeUndeadKeywordFormId = 0x013796u;
+        constexpr RE::FormID kActorTypeDaedraKeywordFormId = 0x013797u;
+        constexpr RE::FormID kActorTypeAnimalKeywordFormId = 0x013798u;
+        constexpr RE::FormID kActorTypeDwarvenKeywordFormId = 0x01397Au;
+        constexpr RE::FormID kActorTypeDragonKeywordFormId = 0x035D59u;
+        constexpr RE::FormID kVampireKeywordFormId = 0x0A82BBu;
         constexpr RE::FormID kActorTypeGhostKeywordFormId = 0x0D205Eu;
-        constexpr RE::FormID kTngIgnoredKeywordLocalId = 0x000FF3u;
+        constexpr RE::FormID kSkinNakedFormId = 0x000D64u;
+        constexpr RE::FormID kSkinNakedBeastFormId = 0x069CE3u;
+        constexpr RE::FormID kElderRaceFormId = 0x067CD8u;
+        constexpr RE::FormID kBretonChildVampireFormId = 0x108272u;
         constexpr std::string_view kLegacyGeneratedSkelDiskDir = "Data/Meshes/Actors/Character/MORWHA";
 
         [[nodiscard]] std::filesystem::path ResolveLooseSkeletonOverrideDiskPath(
@@ -227,6 +239,11 @@ namespace MORWHA::Engine {
             }
         }
 
+        [[nodiscard]] bool IsCanonicalSkyrimAnyChildRace(const RE::TESRace* race) noexcept {
+            return IsCanonicalSkyrimChildRace(race) ||
+                   GetSkyrimBaseLocalId(race) == kBretonChildVampireFormId;
+        }
+
         [[nodiscard]] bool IsVanillaOrDlcMasterFile(const RE::TESFile* file) noexcept {
             if (!file) {
                 return false;
@@ -259,21 +276,60 @@ namespace MORWHA::Engine {
             return false;
         }
 
-        [[nodiscard]] bool IsAdultHumanoidHeadPart(const RE::BGSHeadPart* facePart) noexcept {
-            if (!facePart) {
+        [[nodiscard]] bool IsCanonicalSkyrimAdultRace(const RE::TESRace* race) noexcept {
+            const std::uint32_t localId = GetSkyrimBaseLocalId(race);
+            return (localId >= 0x013740u && localId <= 0x013749u) ||
+                   localId == kElderRaceFormId;
+        }
+
+        [[nodiscard]] std::string NormalizeHeadAssetPathKey(const char* rawPath) {
+            if (!rawPath || rawPath[0] == '\0') {
+                return {};
+            }
+            std::string_view sv(rawPath);
+            while (!sv.empty() &&
+                   (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\\' || sv.front() == '/')) {
+                sv.remove_prefix(1u);
+            }
+            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
+                sv.remove_suffix(1u);
+            }
+            std::string norm;
+            norm.reserve(sv.size());
+            for (const unsigned char ch : sv) {
+                norm.push_back(ch == '/' ? '\\' : static_cast<char>(std::tolower(ch)));
+            }
+            if (norm.starts_with("data\\")) {
+                norm.erase(0u, 5u);
+            }
+            if (norm.starts_with("meshes\\")) {
+                norm.erase(0u, 7u);
+            }
+            return norm;
+        }
+
+        [[nodiscard]] bool HasCharacterRigOrNpcKeywordForCatalog(const RE::TESRace* race) noexcept {
+            if (!race) {
                 return false;
             }
-            const std::string_view model = facePart->model.c_str() ? facePart->model.c_str() : "";
-            const std::string_view chargen =
-                facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str()
-                    ? facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str()
-                    : "";
-            return HeadPartPoolIndexer::ContainsCaseInsensitive(chargen, "MaleHeadCustomizations.tri") ||
-                   HeadPartPoolIndexer::ContainsCaseInsensitive(chargen, "FemaleHeadCustomizations.tri") ||
-                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets\\MaleHead.nif") ||
-                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets/MaleHead.nif") ||
-                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets\\FemaleHead.nif") ||
-                   HeadPartPoolIndexer::ContainsCaseInsensitive(model, "Character Assets/FemaleHead.nif");
+            if (race->HasKeywordID(kActorTypeNpcKeywordFormId)) {
+                return true;
+            }
+            auto isCharacterAssetPath = [](const char* raw) noexcept {
+                if (!raw || raw[0] == '\0') {
+                    return false;
+                }
+                const std::string_view sv(raw);
+                return HeadPartPoolIndexer::ContainsCaseInsensitive(sv, "actors\\character\\") ||
+                       HeadPartPoolIndexer::ContainsCaseInsensitive(sv, "actors/character/");
+            };
+            for (std::size_t s = 0u; s < RE::SEXES::kTotal; ++s) {
+                if (isCharacterAssetPath(race->skeletonModels[s].GetModel()) ||
+                    isCharacterAssetPath(race->behaviorGraphs[s].GetModel())) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         [[nodiscard]] std::uint32_t ComputeRaceLoadOrderRank(
@@ -353,6 +409,284 @@ namespace MORWHA::Engine {
         return instance;
     }
 
+    void ChildRaceCatalog::InitializeSafetySetsAtDataLoaded() {
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        if (!dataHandler) {
+            std::lock_guard safetyLock(safetySetsMutex_);
+            sharedNonChildSkins_.clear();
+            hostileNonPlayableRaces_.clear();
+            adultFaceParts_.clear();
+            adultFaceModels_.clear();
+            adultFaceTris_.clear();
+            safetySetsInitialized_ = true;
+            return;
+        }
+
+        // Pre-pass 0: Dynamically harvest adult kFace BGSHeadParts, .nif models, and chargen .tri
+        // paths from loaded adult TESRaces and adult-only validRaces FormLists (zero hardcoded paths).
+        // Resilient to playable-child overhauls (e.g. RS Elven & Beast Children) appending child races
+        // into shared vanilla HeadParts* FormLists.
+        std::unordered_set<const RE::BGSHeadPart*> adultFaceParts;
+        std::unordered_set<std::string> adultFaceModels;
+        std::unordered_set<std::string> adultFaceTris;
+        {
+            std::unordered_set<const RE::TESRace*> adultSeedRaces;
+            std::unordered_set<const RE::TESRace*> knownChildSeedRaces;
+            std::unordered_set<const RE::BGSHeadPart*> protectedChildParts;
+            std::unordered_set<const RE::BGSHeadPart*> juvenileRaceFaceParts;
+            std::unordered_set<std::string> protectedChildModels;
+            std::unordered_set<std::string> protectedChildTris;
+
+            for (const auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
+                if (!race || race->IsDeleted()) {
+                    continue;
+                }
+                const bool hasFaceGenHead = race->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead);
+                if (race->IsChildRace() || IsCanonicalSkyrimAnyChildRace(race)) {
+                    if (hasFaceGenHead) {
+                        knownChildSeedRaces.insert(race);
+                        for (std::size_t s = 0u; s < RE::SEXES::kTotal; ++s) {
+                            const auto* fr = race->faceRelatedData[s];
+                            if (!fr || !fr->headParts) {
+                                continue;
+                            }
+                            for (const auto* hp : *fr->headParts) {
+                                if (!hp || hp->IsDeleted() ||
+                                    hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace) {
+                                    continue;
+                                }
+                                protectedChildParts.insert(hp);
+                                juvenileRaceFaceParts.insert(hp);
+                                if (auto m = NormalizeHeadAssetPathKey(hp->model.c_str()); !m.empty()) {
+                                    protectedChildModels.insert(std::move(m));
+                                }
+                                const char* tri =
+                                    hp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+                                if (auto t = NormalizeHeadAssetPathKey(tri); !t.empty()) {
+                                    protectedChildTris.insert(std::move(t));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (!hasFaceGenHead || !HasCharacterRigOrNpcKeywordForCatalog(race)) {
+                    continue;
+                }
+                const bool isCreatureOrNonVampUndead =
+                    race->HasKeywordID(kActorTypeCreatureKeywordFormId) ||
+                    race->HasKeywordID(kActorTypeAnimalKeywordFormId) ||
+                    race->HasKeywordID(kActorTypeDwarvenKeywordFormId) ||
+                    race->HasKeywordID(kActorTypeGhostKeywordFormId) ||
+                    race->HasKeywordID(kActorTypeDaedraKeywordFormId) ||
+                    race->HasKeywordID(kActorTypeDragonKeywordFormId) ||
+                    (race->HasKeywordID(kActorTypeUndeadKeywordFormId) &&
+                     !race->HasKeywordID(kVampireKeywordFormId));
+                if (isCreatureOrNonVampUndead) {
+                    continue;
+                }
+                const float maleH = race->data.height[RE::SEXES::kMale];
+                const float femaleH = race->data.height[RE::SEXES::kFemale];
+                if (IsCanonicalSkyrimAdultRace(race) || maleH > 0.86f || femaleH > 0.86f) {
+                    adultSeedRaces.insert(race);
+                } else {
+                    for (std::size_t s = 0u; s < RE::SEXES::kTotal; ++s) {
+                        const auto* fr = race->faceRelatedData[s];
+                        if (!fr || !fr->headParts) {
+                            continue;
+                        }
+                        for (const auto* hp : *fr->headParts) {
+                            if (hp && !hp->IsDeleted() &&
+                                hp->type.get() == RE::BGSHeadPart::HeadPartType::kFace) {
+                                juvenileRaceFaceParts.insert(hp);
+                            }
+                        }
+                    }
+                }
+            }
+
+            std::unordered_map<const RE::BGSListForm*, bool> listIsAdultFacePool;
+            auto isAdultFaceList = [&](const RE::BGSListForm* list) {
+                if (!list) {
+                    return false;
+                }
+                if (const auto it = listIsAdultFacePool.find(list); it != listIsAdultFacePool.end()) {
+                    return it->second;
+                }
+                bool hasAdult = false;
+                bool hasCanonicalAdult = false;
+                bool hasChild = false;
+                for (const auto* f : list->forms) {
+                    const auto* r = f ? f->As<RE::TESRace>() : nullptr;
+                    if (!r) {
+                        continue;
+                    }
+                    if (knownChildSeedRaces.contains(r)) {
+                        hasChild = true;
+                    }
+                    if (adultSeedRaces.contains(r)) {
+                        hasAdult = true;
+                        if (IsCanonicalSkyrimAdultRace(r)) {
+                            hasCanonicalAdult = true;
+                        }
+                    }
+                }
+                const bool ok = hasAdult && (!hasChild || hasCanonicalAdult);
+                listIsAdultFacePool.emplace(list, ok);
+                return ok;
+            };
+            auto recordAdultFacePart = [&](const RE::BGSHeadPart* hp) {
+                if (protectedChildParts.contains(hp)) {
+                    return;
+                }
+                adultFaceParts.insert(hp);
+                if (auto m = NormalizeHeadAssetPathKey(hp->model.c_str());
+                    !m.empty() && !protectedChildModels.contains(m)) {
+                    adultFaceModels.insert(std::move(m));
+                }
+                const char* tri =
+                    hp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+                if (auto t = NormalizeHeadAssetPathKey(tri);
+                    !t.empty() && !protectedChildTris.contains(t)) {
+                    adultFaceTris.insert(std::move(t));
+                }
+            };
+
+            for (const auto* race : adultSeedRaces) {
+                for (std::size_t s = 0u; s < RE::SEXES::kTotal; ++s) {
+                    const auto* fr = race->faceRelatedData[s];
+                    if (!fr || !fr->headParts) {
+                        continue;
+                    }
+                    for (const auto* hp : *fr->headParts) {
+                        if (!hp || hp->IsDeleted() ||
+                            hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
+                            hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace ||
+                            protectedChildParts.contains(hp)) {
+                            continue;
+                        }
+                        recordAdultFacePart(hp);
+                    }
+                }
+            }
+            for (const auto* hp : dataHandler->GetFormArray<RE::BGSHeadPart>()) {
+                if (!hp || hp->IsDeleted() ||
+                    hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
+                    hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace ||
+                    protectedChildParts.contains(hp) ||
+                    juvenileRaceFaceParts.contains(hp) ||
+                    !isAdultFaceList(hp->validRaces)) {
+                    continue;
+                }
+                recordAdultFacePart(hp);
+            }
+        }
+        {
+            std::lock_guard safetyLock(safetySetsMutex_);
+            adultFaceParts_ = std::move(adultFaceParts);
+            adultFaceModels_ = std::move(adultFaceModels);
+            adultFaceTris_ = std::move(adultFaceTris);
+        }
+
+        // Pre-pass 1: Identify non-playable kChild=0 custom races assigned to aggressive/hostile
+        // TESNPCs (e.g. killable quest bosses/enemies) so they are never misclassified as stripped
+        // child-overhaul races.
+        std::unordered_set<const RE::TESRace*> hostileRaces;
+        for (const auto* npc : dataHandler->GetFormArray<RE::TESNPC>()) {
+            if (!npc || npc->IsDeleted() || !npc->race || npc->race->IsDeleted()) {
+                continue;
+            }
+            if (npc->race->IsChildRace() ||
+                npc->race->GetPlayable() ||
+                IsCanonicalSkyrimAnyChildRace(npc->race)) {
+                continue;
+            }
+            if (npc->GetAggressionLevel() >= RE::ACTOR_AGGRESSION::kAggressive) {
+                hostileRaces.insert(npc->race);
+            }
+        }
+
+        // Pre-pass 2: Collect all TESObjectARMO skins referenced by structurally adult / creature /
+        // non-juvenile races (plus vanilla SkinNaked / SkinNakedBeast), without self-referentially
+        // querying IsEffectiveChildRace or letting excluded child-bodied quest/vampire races
+        // (e.g. zzzPOBabetteRace borrowing RSCSkinChild) poison dedicated child skins.
+        std::unordered_set<const RE::TESObjectARMO*> sharedNonChildSkins;
+        const auto* skinNaked =
+            dataHandler->LookupForm<RE::TESObjectARMO>(kSkinNakedFormId, "Skyrim.esm");
+        const auto* skinNakedBeast =
+            dataHandler->LookupForm<RE::TESObjectARMO>(kSkinNakedBeastFormId, "Skyrim.esm");
+        if (skinNaked) {
+            sharedNonChildSkins.insert(skinNaked);
+        }
+        if (skinNakedBeast) {
+            sharedNonChildSkins.insert(skinNakedBeast);
+        }
+
+        for (const std::uint32_t adultLocalId : {
+                 0x013740u, 0x013741u, 0x013742u, 0x013743u, 0x013744u,
+                 0x013745u, 0x013746u, 0x013747u, 0x013748u, 0x013749u,
+                 kElderRaceFormId }) {
+            if (const auto* ar = dataHandler->LookupForm<RE::TESRace>(adultLocalId, "Skyrim.esm");
+                ar && ar->skin) {
+                sharedNonChildSkins.insert(ar->skin);
+            }
+        }
+
+        std::unordered_set<const RE::TESObjectARMO*> canonicalChildCustomSkins;
+        for (const std::uint32_t childLocalId : {
+                 0x02C659u, 0x02C65Au, 0x02C65Bu, 0x02C65Cu, kBretonChildVampireFormId }) {
+            if (const auto* cr = dataHandler->LookupForm<RE::TESRace>(childLocalId, "Skyrim.esm");
+                cr && cr->skin && !sharedNonChildSkins.contains(cr->skin)) {
+                canonicalChildCustomSkins.insert(cr->skin);
+            }
+        }
+
+        for (const auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
+            if (!race || race->IsDeleted() || !race->skin) {
+                continue;
+            }
+            if (race->IsChildRace() ||
+                IsCanonicalSkyrimAnyChildRace(race) ||
+                canonicalChildCustomSkins.contains(race->skin)) {
+                continue;
+            }
+            const bool hasFaceGenHead = race->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead);
+            const bool hasFaceRelatedData =
+                (race->faceRelatedData[0] != nullptr || race->faceRelatedData[1] != nullptr) ||
+                (race->morphRace != nullptr &&
+                 (race->morphRace->faceRelatedData[0] != nullptr ||
+                  race->morphRace->faceRelatedData[1] != nullptr));
+            const bool isCreatureOrNonVampUndead =
+                race->HasKeywordID(kActorTypeCreatureKeywordFormId) ||
+                race->HasKeywordID(kActorTypeAnimalKeywordFormId) ||
+                race->HasKeywordID(kActorTypeDwarvenKeywordFormId) ||
+                race->HasKeywordID(kActorTypeGhostKeywordFormId) ||
+                race->HasKeywordID(kActorTypeDaedraKeywordFormId) ||
+                race->HasKeywordID(kActorTypeDragonKeywordFormId) ||
+                (race->HasKeywordID(kActorTypeUndeadKeywordFormId) &&
+                 !race->HasKeywordID(kVampireKeywordFormId));
+            const float maleH = race->data.height[RE::SEXES::kMale];
+            const float femaleH = race->data.height[RE::SEXES::kFemale];
+            const bool hasJuvenileStature =
+                (maleH > 0.40f && maleH <= 0.86f) &&
+                (femaleH > 0.40f && femaleH <= 0.86f);
+            if (IsCanonicalSkyrimAdultRace(race) ||
+                !hasFaceGenHead ||
+                !hasFaceRelatedData ||
+                !HasCharacterRigOrNpcKeywordForCatalog(race) ||
+                isCreatureOrNonVampUndead ||
+                !hasJuvenileStature ||
+                HasAdultRaceBodyOrHeadSignature(race)) {
+                sharedNonChildSkins.insert(race->skin);
+            }
+        }
+
+        std::lock_guard safetyLock(safetySetsMutex_);
+        hostileNonPlayableRaces_ = std::move(hostileRaces);
+        sharedNonChildSkins_ = std::move(sharedNonChildSkins);
+        safetySetsInitialized_ = true;
+    }
+
     void ChildRaceCatalog::InitializeAtDataLoaded() {
         std::lock_guard lock(mutex_);
         for (auto* proto : pinnedSkeletonPrototypes_) {
@@ -363,6 +697,15 @@ namespace MORWHA::Engine {
         pinnedSkeletonPrototypes_.clear();
         entries_.clear();
         initialized_ = false;
+
+        bool needSafetyInit = false;
+        {
+            std::lock_guard safetyLock(safetySetsMutex_);
+            needSafetyInit = !safetySetsInitialized_;
+        }
+        if (needSafetyInit) {
+            InitializeSafetySetsAtDataLoaded();
+        }
 
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         if (!dataHandler) {
@@ -384,35 +727,6 @@ namespace MORWHA::Engine {
         std::size_t generatedTailSkelFiles = 0u;
         std::size_t cachedTailSkelFiles = 0u;
 
-        RE::BGSKeyword* tngIgnoredKw =
-            dataHandler->LookupForm<RE::BGSKeyword>(kTngIgnoredKeywordLocalId, "TheNewGentleman.esp");
-        if (!tngIgnoredKw) {
-            tngIgnoredKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Ignored");
-        }
-        std::size_t restoredChildFlags = 0u;
-        std::size_t tngProtectedRaces = 0u;
-        for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
-            if (!race || race->IsDeleted() || !IsEffectiveChildRace(race)) {
-                continue;
-            }
-            // Enforce RACE_DATA::Flag::kChild on all detected child races (both mortal and vampire)
-            // whose kChild flag was stripped by Playable-Child mods (e.g. RS Elven and Beast Children)
-            // so TNG, OStim, SexLab, SPID (-C), and Skyrim child invulnerability never treat children as adults.
-            if (!race->data.flags.all(RE::RACE_DATA::Flag::kChild)) {
-                race->data.flags.set(RE::RACE_DATA::Flag::kChild);
-                ++restoredChildFlags;
-            }
-            if (tngIgnoredKw) {
-                if (!race->HasKeyword(tngIgnoredKw)) {
-                    race->AddKeyword(tngIgnoredKw);
-                    ++tngProtectedRaces;
-                }
-                if (race->skin && !race->skin->HasKeyword(tngIgnoredKw)) {
-                    race->skin->AddKeyword(tngIgnoredKw);
-                }
-            }
-        }
-
         const RE::TESFile* canonicalOverhaulFile = nullptr;
         if (const auto* nordChild = dataHandler->LookupForm<RE::TESRace>(0x02C65Bu, "Skyrim.esm")) {
             if (const auto* win = nordChild->GetFile(); win && !IsVanillaOrDlcMasterFile(win)) {
@@ -423,6 +737,17 @@ namespace MORWHA::Engine {
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
             if (!race || race->IsDeleted() || !IsEffectiveChildRace(race) ||
                 !race->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead)) {
+                continue;
+            }
+            // Spawnable mortal child race catalog entries must be explicit kChild races,
+            // canonical Skyrim.esm child races, or playable-child overhaul races (kPlayable=1);
+            // never index or skeleton-splice non-playable kChild=0 quest races or pelvis-skinned races.
+            if (!race->IsChildRace() &&
+                !race->GetPlayable() &&
+                !IsCanonicalSkyrimChildRace(race)) {
+                continue;
+            }
+            if (HasPelvisSlotOrTngKeyword(race->skin)) {
                 continue;
             }
             if (race->HasKeywordID(kActorTypeUndeadKeywordFormId) ||
@@ -660,7 +985,7 @@ namespace MORWHA::Engine {
 
         initialized_ = true;
         MORWHA_LOG_INFO(
-            "ChildRaceCatalog: Indexed {} mortal child race(s) (Man={}, Mer={}, Beast={}, dynamicChargenTri={}, tailBone01={}, tailSkelGen={}, tailSkelCached={}, restoredChildFlags={}, tngProtectedRaces={})",
+            "ChildRaceCatalog: Indexed {} mortal child race(s) (Man={}, Mer={}, Beast={}, dynamicChargenTri={}, tailBone01={}, tailSkelGen={}, tailSkelCached={})",
             entries_.size(),
             manCount,
             merCount,
@@ -668,9 +993,7 @@ namespace MORWHA::Engine {
             dynTriCount,
             tailRigCount,
             generatedTailSkelFiles,
-            cachedTailSkelFiles,
-            restoredChildFlags,
-            tngProtectedRaces);
+            cachedTailSkelFiles);
     }
 
     std::size_t ChildRaceCatalog::GetInstalledChildRaceCount() const noexcept {
@@ -716,6 +1039,43 @@ namespace MORWHA::Engine {
             if (e.race == race) {
                 return e.validForSex[sexIdx];
             }
+        }
+        return false;
+    }
+
+    bool ChildRaceCatalog::IsSharedNonChildSkin(const RE::TESObjectARMO* skin) const noexcept {
+        if (!skin) {
+            return false;
+        }
+        std::lock_guard lock(safetySetsMutex_);
+        return sharedNonChildSkins_.contains(skin);
+    }
+
+    bool ChildRaceCatalog::IsHostileNonPlayableRace(const RE::TESRace* race) const noexcept {
+        if (!race) {
+            return false;
+        }
+        std::lock_guard lock(safetySetsMutex_);
+        return hostileNonPlayableRaces_.contains(race);
+    }
+
+    bool ChildRaceCatalog::IsKnownAdultFaceHeadPart(const RE::BGSHeadPart* facePart) const noexcept {
+        if (!facePart || facePart->type.get() != RE::BGSHeadPart::HeadPartType::kFace) {
+            return false;
+        }
+        const std::string normModel = NormalizeHeadAssetPathKey(facePart->model.c_str());
+        const char* rawTri =
+            facePart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+        const std::string normTri = NormalizeHeadAssetPathKey(rawTri);
+        std::lock_guard lock(safetySetsMutex_);
+        if (adultFaceParts_.contains(facePart)) {
+            return true;
+        }
+        if (!normModel.empty() && adultFaceModels_.contains(normModel)) {
+            return true;
+        }
+        if (!normTri.empty() && adultFaceTris_.contains(normTri)) {
+            return true;
         }
         return false;
     }

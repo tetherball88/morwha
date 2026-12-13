@@ -236,16 +236,21 @@ namespace MORWHA::Engine {
             candidates.push_back(hp);
         };
 
+        std::unordered_map<const RE::BGSListForm*, bool> childExclusiveListCache;
         for (const auto* race : mortalChildRaces) {
             for (const std::size_t sexIdx : { std::size_t{ 0 }, std::size_t{ 1 } }) {
                 if (const auto* fr = race->faceRelatedData[sexIdx]; fr && fr->headParts) {
                     for (auto* hp : *fr->headParts) {
+                        if (!hp || (hp->validRaces &&
+                                    !IsChildExclusiveValidRacesListCached(
+                                        hp->validRaces, childExclusiveListCache, childRaceCache))) {
+                            continue;
+                        }
                         considerPart(hp);
                     }
                 }
             }
         }
-        std::unordered_map<const RE::BGSListForm*, bool> childExclusiveListCache;
         for (auto* hp : dataHandler->GetFormArray<RE::BGSHeadPart>()) {
             if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
                 MapHeadPartTypeToSlot(hp->type.get()) < 0 || !hp->validRaces) {

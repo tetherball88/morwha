@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MORWHA VERSION 1.0.3 LANGUAGES CXX)
+project(MORWHA VERSION 1.0.4 LANGUAGES CXX)
 
 set(MOD_FOLDER_NAME "MORWHA Dev")
 set(SKYRIM_MODS_FOLDER "E:\\Skyrim\\development\\mods")
