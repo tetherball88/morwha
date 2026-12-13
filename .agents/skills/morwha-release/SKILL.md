@@ -50,6 +50,7 @@ This updates the version strings across:
 ### 3. Update `CHANGELOG.md` & Audit Requirements
 
 1. Prepend a `## vX.Y.Z` section (`### Added`, `### Changed`, `### Fixed`) above the previous release in `CHANGELOG.md`.
+   - **Plain-English End-User Copy Only (Mandatory)**: `CHANGELOG.md` is extracted verbatim for GitHub Releases and **Nexus Mods** players. Write every bullet in plain, human-readable language explaining the player-visible benefit or bug fix. **NEVER** dump internal C++ class/method/struct names (`HeadPartPoolIndexer`, `IsEffectiveChildRace`, `BGSListForm*`, `TESRace*`, `scriptAddedTempForms`), Big-O complexity notation (`O(R x H)`, `O(N^2)`), SKSE event names (`kDataLoaded`), raw hex FormIDs (`0x02C65B`), or internal architecture jargon into `CHANGELOG.md` (only mention a user-facing file/setting/console command like `MORWHA.ini`, `MORWHA.log`, or `mspawn` when players directly interact with it).
 2. Inspect commits since `<prev_tag>` for added, removed, or bumped dependencies and integrations:
    - Core dependencies (`SKSE64`, `Address Library`, `Dynamic Persistent Forms REthinked`, `FaceGenFixes.dll`).
    - Tier-2 Chimera integrations (`XPMSSE`, `RaceMenu`, `ChooeyDintEarsEdit.esp`, `NK_HornSlider.esp`, `PraedysHorns.esp`, `BnP RSV Teeth`, `Sharpened Teeth`).
