@@ -327,7 +327,7 @@ namespace MORWHA::Engine {
                 }
                 nlohmann::json addonsJson = nlohmann::json::array();
                 for (auto* arma : effSkin->armorAddons) {
-                    if (!arma || (race && !arma->IsValidRace(race))) {
+                    if (!arma || (race && !IsArmaValidForRaceSafe(arma, race))) {
                         continue;
                     }
                     const std::string modelPath = SafeStr(arma->bipedModels[reSex].GetModel());

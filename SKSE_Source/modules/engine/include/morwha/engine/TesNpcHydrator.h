@@ -16,6 +16,7 @@
 namespace RE {
     class Actor;
     class TESNPC;
+    class TESObjectARMA;
     class TESObjectARMO;
 }
 
@@ -41,13 +42,17 @@ namespace MORWHA::Engine {
     [[nodiscard]] bool IsMerRace(const RE::TESRace* race);
 
     /// Returns true for both standard RACE_DATA::Flag::kChild races and Playable-Child race
-    /// overhauls/additions (such as RS Elven and Beast Children or RS Children Playable) that
-    /// strip Flag::kChild while retaining juvenile stature and child race markers.
+    /// overhauls that strip Flag::kChild (via canonical Skyrim.esm child FormIDs or juvenile
+    /// stature + MaleChild/FemaleChild default voice).
     [[nodiscard]] bool IsEffectiveChildRace(const RE::TESRace* race) noexcept;
 
+    /// Cycle-guarded replacement for CommonLibSSE's RE::TESObjectARMA::IsValidRace(),
+    /// avoiding infinite loops on malformed ESPs with cyclic TESRace::armorParentRace chains.
+    [[nodiscard]] bool IsArmaValidForRaceSafe(
+        const RE::TESObjectARMA* arma,
+        const RE::TESRace* race) noexcept;
+
     [[nodiscard]] bool HasPelvisSlotOrTngKeyword(const RE::TESObjectARMO* skin) noexcept;
-    [[nodiscard]] bool IsAdultHumanoidHeadPart(const RE::BGSHeadPart* facePart) noexcept;
-    [[nodiscard]] bool HasAdultRaceBodyOrHeadSignature(const RE::TESRace* race) noexcept;
 
     [[nodiscard]] RE::TESRace::FaceRelatedData* ResolveRaceFaceRelatedData(
         RE::TESRace* race,

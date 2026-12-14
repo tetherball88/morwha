@@ -1293,7 +1293,7 @@ namespace MORWHA::Engine {
         } else if (tailKind == State::BeastTailKind::Argonian) {
             tailArma = clonedTailArgonian_;
         }
-        if (!tailArma || !tailArma->IsValidRace(resolvedRace)) {
+        if (!tailArma || !IsArmaValidForRaceSafe(tailArma, resolvedRace)) {
             return nullptr;
         }
 
@@ -1308,13 +1308,16 @@ namespace MORWHA::Engine {
             return nullptr;
         }
 
+        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
         customSkin->formFlags =
             effectiveBaseSkin->formFlags | RE::TESObjectARMO::RecordFlags::kNonPlayable;
         customSkin->race = effectiveBaseSkin->race ? effectiveBaseSkin->race : resolvedRace;
         customSkin->armorRating = effectiveBaseSkin->armorRating;
         customSkin->bipedModelData = effectiveBaseSkin->bipedModelData;
         customSkin->bipedModelData.armorType = RE::BIPED_MODEL::ArmorType::kClothing;
-        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
+        if (isChildSkin) {
+            customSkin->RemoveSlotFromMask(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary);
+        }
         for (auto* a : effectiveBaseSkin->armorAddons) {
             // Strip dormant kTail addons inherited from vanilla SkinNaked / RSV skins
             // so only the chimera's intended cloned tail ARMA owns Slot 40, and never
@@ -1322,7 +1325,7 @@ namespace MORWHA::Engine {
             if (a && !a->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kTail) &&
                 !(isChildSkin && a->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisSecondary))) {
                 customSkin->armorAddons.push_back(a);
-                if (a->IsValidRace(resolvedRace)) {
+                if (IsArmaValidForRaceSafe(a, resolvedRace)) {
                     using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
                     for (const auto reqSlot : {
                              Slot::kBody,

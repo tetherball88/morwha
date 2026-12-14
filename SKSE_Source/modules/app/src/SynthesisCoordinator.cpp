@@ -401,8 +401,6 @@ namespace MORWHA::App {
         dpf.InitializeAtDataLoaded();
         Engine::Mortal3dSyncService::GetSingleton().RegisterEventSink();
 
-        Engine::ChildRaceCatalog::GetSingleton().InitializeSafetySetsAtDataLoaded();
-
         const auto tHeadPartsStart = std::chrono::steady_clock::now();
         Engine::HeadPartPoolIndexer::GetSingleton().BuildIndex(dpf.IsSmpLoaded());
         const auto headPartsMs = elapsedMsSince(tHeadPartsStart);

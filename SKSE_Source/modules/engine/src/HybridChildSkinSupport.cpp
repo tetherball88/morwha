@@ -283,7 +283,7 @@ namespace MORWHA::Engine {
                 }
                 if (childRace->skin) {
                     for (auto* arma : childRace->skin->armorAddons) {
-                        if (!arma || !arma->IsValidRace(childRace)) {
+                        if (!arma || !IsArmaValidForRaceSafe(arma, childRace)) {
                             continue;
                         }
                         if (arma->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kBody)) {

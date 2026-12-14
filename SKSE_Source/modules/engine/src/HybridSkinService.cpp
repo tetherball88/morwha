@@ -409,7 +409,7 @@ namespace MORWHA::Engine {
                     }
                     if (race->skin) {
                         for (auto* arma : race->skin->armorAddons) {
-                            if (!arma || !arma->IsValidRace(race)) {
+                            if (!arma || !IsArmaValidForRaceSafe(arma, race)) {
                                 continue;
                             }
                             if (arma->HasPartOf(RE::BGSBipedObjectForm::BipedObjectSlot::kBody)) {
@@ -1615,7 +1615,7 @@ namespace MORWHA::Engine {
 
         RE::TESObjectARMA* tailArma =
             ChimeraAccessoryCatalog::GetSingleton().GetClonedTailArma(tailKind);
-        if (tailArma && !tailArma->IsValidRace(resolvedRace)) {
+        if (tailArma && !IsArmaValidForRaceSafe(tailArma, resolvedRace)) {
             tailArma = nullptr;
         }
         if (tailArma != nullptr && txstSet->tailTxst != nullptr) {
@@ -1641,12 +1641,20 @@ namespace MORWHA::Engine {
             return result;
         }
 
+        using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
+        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
+
         customSkin->formFlags =
             effectiveBaseSkin->formFlags | RE::TESObjectARMO::RecordFlags::kNonPlayable;
         customSkin->race = effectiveBaseSkin->race ? effectiveBaseSkin->race : resolvedRace;
         customSkin->armorRating = effectiveBaseSkin->armorRating;
         customSkin->bipedModelData = effectiveBaseSkin->bipedModelData;
         customSkin->bipedModelData.armorType = RE::BIPED_MODEL::ArmorType::kClothing;
+        if (isChildSkin) {
+            // Strip Slot 52 inherited from TNG-patched base skins (e.g. playable RS child races)
+            // so Mortal3dSyncService never ping-pongs clearing and re-applying the child hybrid skin.
+            customSkin->RemoveSlotFromMask(Slot::kModPelvisSecondary);
+        }
 
         {
             std::vector<RE::BGSKeyword*> copiedKeywords;
@@ -1661,6 +1669,10 @@ namespace MORWHA::Engine {
                 if (kwSv == "TNG_CustomSkin" || kwSv == "TNG_PreSkin") {
                     continue;
                 }
+                if (isChildSkin && kwSv.starts_with("TNG_") &&
+                    kwSv != "TNG_Ignored" && kwSv != "TNG_Excluded") {
+                    continue;
+                }
                 copiedKeywords.push_back(kw);
             }
             if (!copiedKeywords.empty()) {
@@ -1668,14 +1680,12 @@ namespace MORWHA::Engine {
             }
         }
 
-        using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
         const auto targetSexIdx =
             (sex == Foundation::Sex::Female) ? RE::SEXES::kFemale : RE::SEXES::kMale;
 
         std::uint32_t clonedBodyCount = 0u;
         std::uint32_t clonedHandsCount = 0u;
 
-        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
         const bool skeletonSupportsTail =
             !isChildSkin || ChildRaceCatalog::GetSingleton().HasTailBone01(resolvedRace, sex);
         const bool preserveNativeBeastTail =
@@ -1704,7 +1714,7 @@ namespace MORWHA::Engine {
                     continue;
                 }
 
-                if (a->IsValidRace(resolvedRace)) {
+                if (IsArmaValidForRaceSafe(a, resolvedRace)) {
                     const char* sexModel = a->bipedModels[targetSexIdx].GetModel();
                     const bool hasModelForSex = (sexModel != nullptr && sexModel[0] != '\0');
                     if (hasModelForSex && isCoreBodyFeet) {
@@ -1764,7 +1774,7 @@ namespace MORWHA::Engine {
         // Explicitly union core biped slots across all valid ARMAs on customSkin so runtime skins
         // cloned from BOD2=0 shell records (such as TNG_Skin_Bxx) always equip Body, Hands & Feet.
         for (auto* a : customSkin->armorAddons) {
-            if (!a || !a->IsValidRace(resolvedRace)) {
+            if (!a || !IsArmaValidForRaceSafe(a, resolvedRace)) {
                 continue;
             }
             for (const auto reqSlot : {
@@ -1839,7 +1849,7 @@ namespace MORWHA::Engine {
             (sex == Foundation::Sex::Female) ? RE::SEXES::kFemale : RE::SEXES::kMale;
         RE::TESObjectARMA* expectedTail =
             ChimeraAccessoryCatalog::GetSingleton().GetClonedTailArma(tailKind);
-        if (expectedTail && !expectedTail->IsValidRace(resolvedRace)) {
+        if (expectedTail && !IsArmaValidForRaceSafe(expectedTail, resolvedRace)) {
             expectedTail = nullptr;
         }
 
@@ -1857,7 +1867,7 @@ namespace MORWHA::Engine {
                  a->HasPartOf(Slot::kTail) && a->skinTextures[targetSexIdx] == txstSet.tailTxst)) {
                 hasExpectedTail = true;
             }
-            if (!a->IsValidRace(resolvedRace)) {
+            if (!IsArmaValidForRaceSafe(a, resolvedRace)) {
                 continue;
             }
             if (a->HasPartOf(Slot::kBody) && a->skinTextures[targetSexIdx] == txstSet.bodyTxst) {
@@ -1880,7 +1890,7 @@ namespace MORWHA::Engine {
              ResolveRaceGroup(resolvedRace) != Core::RaceGroup::Humanoid &&
              skin->HasPartOf(Slot::kTail));
         for (auto* a : skin->armorAddons) {
-            if (!a || !a->IsValidRace(resolvedRace)) {
+            if (!a || !IsArmaValidForRaceSafe(a, resolvedRace)) {
                 continue;
             }
             for (const auto reqSlot : {

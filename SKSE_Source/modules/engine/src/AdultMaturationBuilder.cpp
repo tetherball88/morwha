@@ -377,7 +377,7 @@ namespace MORWHA::Engine {
                 adultGroup == Core::RaceGroup::Humanoid) {
                 if (spec.beastTailKind == State::BeastTailKind::None) {
                     if (const auto* tailArma = catalog.GetClonedTailArma(childSpec.beastTailKind);
-                        tailArma && tailArma->IsValidRace(adultTargetRace)) {
+                        tailArma && IsArmaValidForRaceSafe(tailArma, adultTargetRace)) {
                         spec.beastTailKind = childSpec.beastTailKind;
                         spec.tailColor = childSpec.tailColor;
                     }
