@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.5
+
+### Changed
+- **Simplified, Deterministic Child Race Detection**: Removed the heavy multi-pass startup heuristics (headpart, FormList, skin, and name-pattern guesswork) in favor of straightforward Skyrim race checks—recognizing standard Child-flagged humanoid races, vanilla child races, and playable child-sized races that carry child default voices or child character-creation presets (such as *RS Elven and Beast Children*). Maintaining complex guesswork to compensate for every misconfigured third-party plugin creates brittle edge cases and regressions; it is not MORWHA's responsibility to fix or guess around broken mods—if a third-party mod strips child flags and authors a child race to look like an adult across its flags and properties, that mod needs to fix its own records.
+
+### Fixed
+- **Hybrid Child Skin, Tail & Ear Flickering with *The New Gentleman***: Stopped MORWHA from copying adult pelvis slot flags or *The New Gentleman* keywords off playable-child base skins when generating child hybrid/chimera skins, fixing constant flickering on beast-hybrid children (such as Nord-Khajiit children) and ensuring playable child races stay indexed regardless of plugin load order.
+- **Freeze Protection Against Malformed Race Plugins**: Guarded all race armor-inheritance checks against circular race references so malformed third-party plugins with self-referencing race records can never freeze Skyrim during startup or runtime spawning.
+- **Adult-Sized Flashback Child Races Excluded from Spawning**: Prevented adult-height flashback or quest child races (such as *Sa'chil*'s young flashback race) from entering MORWHA's spawnable child race pool while keeping them excluded from adult spawns.
+
+---
+
 ## v1.0.4
 
 ### Changed
