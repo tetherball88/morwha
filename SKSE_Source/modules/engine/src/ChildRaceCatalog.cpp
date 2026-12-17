@@ -749,34 +749,51 @@ namespace MORWHA::Engine {
         if (!adultRace) {
             return nullptr;
         }
-        const std::string stem = ClassifyAnyRaceStem(adultRace);
-        if (stem.empty()) {
-            return nullptr;
-        }
         const auto sexIdx = static_cast<std::size_t>(sex);
         if (sexIdx >= 2u) {
             return nullptr;
         }
 
+        const std::string ownStem = ClassifyAnyRaceStem(adultRace);
+        std::string morphStem;
+        if (!IsEffectiveChildRace(adultRace) && adultRace->morphRace) {
+            morphStem = ClassifyAnyRaceStem(adultRace->morphRace);
+        }
+
         std::lock_guard lock(mutex_);
-        std::uint32_t maxRank = 0u;
-        for (const auto& e : entries_) {
-            if (e.validForSex[sexIdx] && e.canonicalStem == stem) {
-                maxRank = (std::max)(maxRank, e.loadOrderRank);
+        auto pickExactStem = [&](std::string_view stem) -> RE::TESRace* {
+            if (stem.empty()) {
+                return nullptr;
+            }
+            std::uint32_t maxRank = 0u;
+            for (const auto& e : entries_) {
+                if (e.validForSex[sexIdx] && e.canonicalStem == stem) {
+                    maxRank = (std::max)(maxRank, e.loadOrderRank);
+                }
+            }
+            std::vector<RE::TESRace*> exactMatches;
+            for (const auto& e : entries_) {
+                if (e.validForSex[sexIdx] && e.canonicalStem == stem && e.loadOrderRank == maxRank) {
+                    exactMatches.push_back(e.race);
+                }
+            }
+            if (exactMatches.empty()) {
+                return nullptr;
+            }
+            const std::size_t pickIdx =
+                static_cast<std::size_t>((seed.raw() ^ 0xC411D51B1146ull) % exactMatches.size());
+            return exactMatches[pickIdx];
+        };
+
+        if (auto* direct = pickExactStem(ownStem)) {
+            return direct;
+        }
+        if (!morphStem.empty() && morphStem != ownStem) {
+            if (auto* viaMorph = pickExactStem(morphStem)) {
+                return viaMorph;
             }
         }
-        std::vector<RE::TESRace*> exactMatches;
-        for (const auto& e : entries_) {
-            if (e.validForSex[sexIdx] && e.canonicalStem == stem && e.loadOrderRank == maxRank) {
-                exactMatches.push_back(e.race);
-            }
-        }
-        if (exactMatches.empty()) {
-            return nullptr;
-        }
-        const std::size_t pickIdx =
-            static_cast<std::size_t>((seed.raw() ^ 0xC411D51B1146ull) % exactMatches.size());
-        return exactMatches[pickIdx];
+        return nullptr;
     }
 
     RE::TESRace* ChildRaceCatalog::ResolveSingleChildRace(
@@ -804,15 +821,56 @@ namespace MORWHA::Engine {
             }
         }
 
+        auto hasSexValidStem = [&](std::string_view candStem) noexcept {
+            if (candStem.empty()) {
+                return false;
+            }
+            for (const auto& e : entries_) {
+                if (e.validForSex[sexIdx] && e.canonicalStem == candStem) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         std::string stem = ClassifyAnyRaceStem(adultOrChildRace);
-        if (stem.empty()) {
-            stem = "Nord";
-        }
         const std::string_view rawEdid =
             (adultOrChildRace && adultOrChildRace->GetFormEditorID())
                 ? adultOrChildRace->GetFormEditorID()
                 : "";
         auto macroGroup = Core::ClassifyMortalMacroGroup(stem, rawEdid);
+
+        // If an adult custom race has no dedicated child race for its own stem, resolve via its
+        // morphRace stem (preserving exact beast family Khajiit vs Argonian and Mer/Man kin).
+        if (adultOrChildRace && !IsEffectiveChildRace(adultOrChildRace) && !hasSexValidStem(stem)) {
+            if (adultOrChildRace->morphRace) {
+                const std::string morphStem = ClassifyAnyRaceStem(adultOrChildRace->morphRace);
+                const std::string_view morphEdid =
+                    adultOrChildRace->morphRace->GetFormEditorID()
+                        ? adultOrChildRace->morphRace->GetFormEditorID()
+                        : "";
+                const auto morphGroup = Core::ClassifyMortalMacroGroup(morphStem, morphEdid);
+                if (!morphStem.empty() &&
+                    (hasSexValidStem(morphStem) || morphGroup == Core::MortalMacroGroup::Beast)) {
+                    stem = morphStem;
+                    macroGroup = morphGroup;
+                }
+            }
+            if (macroGroup == Core::MortalMacroGroup::Other ||
+                (macroGroup == Core::MortalMacroGroup::Beast && stem != "Khajiit" && stem != "Argonian")) {
+                const auto rg = ResolveRaceGroup(adultOrChildRace);
+                if (rg == Core::RaceGroup::Khajiit) {
+                    stem = "Khajiit";
+                    macroGroup = Core::MortalMacroGroup::Beast;
+                } else if (rg == Core::RaceGroup::Argonian) {
+                    stem = "Argonian";
+                    macroGroup = Core::MortalMacroGroup::Beast;
+                }
+            }
+        }
+        if (stem.empty()) {
+            stem = "Nord";
+        }
         if (macroGroup == Core::MortalMacroGroup::Other) {
             macroGroup = Core::MortalMacroGroup::Man;
         }
@@ -864,14 +922,25 @@ namespace MORWHA::Engine {
                 return nullptr;
             }
             const std::string overStem = ClassifyAnyRaceStem(explicitChild);
-            const std::string stemA = ClassifyAnyRaceStem(raceA);
-            const std::string stemB = ClassifyAnyRaceStem(raceB);
-            if (!overStem.empty()) {
-                if (overStem == stemA && overStem != stemB) {
-                    outChosenParent = Core::InheritedParentSlot::ParentA;
-                } else if (overStem == stemB && overStem != stemA) {
-                    outChosenParent = Core::InheritedParentSlot::ParentB;
+            auto parentMatchesStem = [&](const RE::TESRace* parent) {
+                if (!parent || overStem.empty()) {
+                    return false;
                 }
+                if (ClassifyAnyRaceStem(parent) == overStem) {
+                    return true;
+                }
+                if (!IsEffectiveChildRace(parent) && parent->morphRace &&
+                    ClassifyAnyRaceStem(parent->morphRace) == overStem) {
+                    return true;
+                }
+                return false;
+            };
+            const bool matchA = parentMatchesStem(raceA);
+            const bool matchB = parentMatchesStem(raceB);
+            if (matchA && !matchB) {
+                outChosenParent = Core::InheritedParentSlot::ParentA;
+            } else if (matchB && !matchA) {
+                outChosenParent = Core::InheritedParentSlot::ParentB;
             }
             return explicitChild;
         }
@@ -884,18 +953,66 @@ namespace MORWHA::Engine {
             return nullptr;
         }
 
-        std::string stemA = ClassifyAnyRaceStem(raceA);
-        std::string stemB = ClassifyAnyRaceStem(raceB);
-        if (stemA.empty()) stemA = "Nord";
-        if (stemB.empty()) stemB = "Nord";
-        const std::string_view edidA = (raceA && raceA->GetFormEditorID()) ? raceA->GetFormEditorID() : "";
-        const std::string_view edidB = (raceB && raceB->GetFormEditorID()) ? raceB->GetFormEditorID() : "";
-        auto groupA = Core::ClassifyMortalMacroGroup(stemA, edidA);
-        auto groupB = Core::ClassifyMortalMacroGroup(stemB, edidB);
-        if (groupA == Core::MortalMacroGroup::Other) groupA = Core::MortalMacroGroup::Man;
-        if (groupB == Core::MortalMacroGroup::Other) groupB = Core::MortalMacroGroup::Man;
-
         std::lock_guard lock(mutex_);
+        auto hasSexValidStem = [&](std::string_view candStem) noexcept {
+            if (candStem.empty()) {
+                return false;
+            }
+            for (const auto& e : entries_) {
+                if (e.validForSex[sexIdx] && e.canonicalStem == candStem) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto resolveParentStemAndGroup = [&](const RE::TESRace* parentRace,
+                                             std::string& outStem,
+                                             Core::MortalMacroGroup& outGroup) {
+            outStem = ClassifyAnyRaceStem(parentRace);
+            const std::string_view rawEdid =
+                (parentRace && parentRace->GetFormEditorID()) ? parentRace->GetFormEditorID() : "";
+            outGroup = Core::ClassifyMortalMacroGroup(outStem, rawEdid);
+            if (parentRace && !IsEffectiveChildRace(parentRace) && !hasSexValidStem(outStem)) {
+                if (parentRace->morphRace) {
+                    const std::string morphStem = ClassifyAnyRaceStem(parentRace->morphRace);
+                    const std::string_view morphEdid =
+                        parentRace->morphRace->GetFormEditorID()
+                            ? parentRace->morphRace->GetFormEditorID()
+                            : "";
+                    const auto morphGroup = Core::ClassifyMortalMacroGroup(morphStem, morphEdid);
+                    if (!morphStem.empty() &&
+                        (hasSexValidStem(morphStem) || morphGroup == Core::MortalMacroGroup::Beast)) {
+                        outStem = morphStem;
+                        outGroup = morphGroup;
+                    }
+                }
+                if (outGroup == Core::MortalMacroGroup::Other ||
+                    (outGroup == Core::MortalMacroGroup::Beast &&
+                     outStem != "Khajiit" && outStem != "Argonian")) {
+                    const auto rg = ResolveRaceGroup(parentRace);
+                    if (rg == Core::RaceGroup::Khajiit) {
+                        outStem = "Khajiit";
+                        outGroup = Core::MortalMacroGroup::Beast;
+                    } else if (rg == Core::RaceGroup::Argonian) {
+                        outStem = "Argonian";
+                        outGroup = Core::MortalMacroGroup::Beast;
+                    }
+                }
+            }
+            if (outStem.empty()) {
+                outStem = "Nord";
+            }
+            if (outGroup == Core::MortalMacroGroup::Other) {
+                outGroup = Core::MortalMacroGroup::Man;
+            }
+        };
+
+        std::string stemA;
+        std::string stemB;
+        Core::MortalMacroGroup groupA = Core::MortalMacroGroup::Man;
+        Core::MortalMacroGroup groupB = Core::MortalMacroGroup::Man;
+        resolveParentStemAndGroup(raceA, stemA, groupA);
+        resolveParentStemAndGroup(raceB, stemB, groupB);
         std::vector<const IndexedChildRaceInfo*> sexValid;
         std::vector<Core::ChildRaceCandidateView> views;
         sexValid.reserve(entries_.size());
@@ -961,6 +1078,17 @@ namespace MORWHA::Engine {
                 return nullptr;
             }
             if (ClassifyAnyRaceStem(unwrapped) == resolvedStem) {
+                return unwrapped;
+            }
+            // Custom playable subraces (which had no dedicated custom child race and grew through
+            // their morphRace's standard child race) match via morphRace stem or beast RaceGroup.
+            if (unwrapped->morphRace && ClassifyAnyRaceStem(unwrapped->morphRace) == resolvedStem) {
+                return unwrapped;
+            }
+            if (resolvedStem == "Khajiit" && ResolveRaceGroup(unwrapped) == Core::RaceGroup::Khajiit) {
+                return unwrapped;
+            }
+            if (resolvedStem == "Argonian" && ResolveRaceGroup(unwrapped) == Core::RaceGroup::Argonian) {
                 return unwrapped;
             }
             return nullptr;

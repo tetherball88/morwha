@@ -493,10 +493,95 @@ namespace MORWHA::Engine {
 
         const std::string_view rawEdid =
             candidate->GetFormEditorID() ? candidate->GetFormEditorID() : "";
-        if (HeadPartPoolIndexer::ContainsCaseInsensitive(rawEdid, "Vampire") &&
-            candidate->morphRace &&
-            !IsEffectiveChildRace(candidate->morphRace)) {
-            candidate = candidate->morphRace;
+        const bool isVampireRace =
+            candidate->HasKeywordID(kVampireKeywordFormId) ||
+            HeadPartPoolIndexer::ContainsCaseInsensitive(rawEdid, "Vampire");
+        if (isVampireRace) {
+            RE::TESRace* samePluginMortalTwin = nullptr;
+            if (const auto* originFile = candidate->GetFile(0)) {
+                const std::string_view fn = originFile->GetFilename();
+                const bool isVanillaPlugin =
+                    fn.empty() ||
+                    HeadPartPoolIndexer::EqualsCaseInsensitive(fn, "Skyrim.esm") ||
+                    HeadPartPoolIndexer::EqualsCaseInsensitive(fn, "Update.esm") ||
+                    HeadPartPoolIndexer::EqualsCaseInsensitive(fn, "Dawnguard.esm") ||
+                    HeadPartPoolIndexer::EqualsCaseInsensitive(fn, "HearthFires.esm") ||
+                    HeadPartPoolIndexer::EqualsCaseInsensitive(fn, "Dragonborn.esm");
+                if (!isVanillaPlugin) {
+                    if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+                        const RE::SEX reSex =
+                            (sex == Foundation::Sex::Female) ? RE::SEX::kFemale : RE::SEX::kMale;
+                        const RE::SEX altSex =
+                            (sex == Foundation::Sex::Female) ? RE::SEX::kMale : RE::SEX::kFemale;
+                        auto getRaceFace = [&](RE::TESRace* r) noexcept -> RE::BGSHeadPart* {
+                            if (!r) {
+                                return nullptr;
+                            }
+                            if (auto* fp = r->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace, reSex)) {
+                                return fp;
+                            }
+                            return r->GetHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace, altSex);
+                        };
+                        auto normModel = [](const RE::BGSHeadPart* fp) -> std::string {
+                            if (!fp || !fp->model.c_str() || fp->model.c_str()[0] == '\0') {
+                                return {};
+                            }
+                            std::string out;
+                            for (const unsigned char ch : std::string_view(fp->model.c_str())) {
+                                out.push_back((ch == '/') ? '\\' : static_cast<char>(std::tolower(ch)));
+                            }
+                            return out;
+                        };
+                        const RE::BGSHeadPart* vampFace = getRaceFace(candidate);
+                        const std::string vampFaceModel = normModel(vampFace);
+                        RE::TESRace* exactFaceTwin = nullptr;
+                        RE::TESRace* modelFaceTwin = nullptr;
+                        RE::TESRace* uniqueMorphTwin = nullptr;
+                        std::size_t morphTwinCount = 0u;
+                        for (auto* cand : dh->GetFormArray<RE::TESRace>()) {
+                            if (!cand || cand == candidate || cand->IsDeleted() ||
+                                cand->GetFile(0) != originFile ||
+                                IsEffectiveChildRace(cand) ||
+                                !cand->data.flags.all(RE::RACE_DATA::Flag::kPlayable) ||
+                                !cand->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead)) {
+                                continue;
+                            }
+                            const std::string_view candEdid =
+                                cand->GetFormEditorID() ? cand->GetFormEditorID() : "";
+                            if (cand->HasKeywordID(kVampireKeywordFormId) ||
+                                HeadPartPoolIndexer::ContainsCaseInsensitive(candEdid, "Vampire")) {
+                                continue;
+                            }
+                            const RE::BGSHeadPart* candFace = getRaceFace(cand);
+                            if (vampFace != nullptr && candFace == vampFace) {
+                                exactFaceTwin = cand;
+                                break;
+                            }
+                            if (!modelFaceTwin && !vampFaceModel.empty() &&
+                                normModel(candFace) == vampFaceModel) {
+                                modelFaceTwin = cand;
+                            }
+                            if (candidate->morphRace != nullptr &&
+                                cand->morphRace == candidate->morphRace) {
+                                uniqueMorphTwin = cand;
+                                ++morphTwinCount;
+                            }
+                        }
+                        if (exactFaceTwin) {
+                            samePluginMortalTwin = exactFaceTwin;
+                        } else if (modelFaceTwin) {
+                            samePluginMortalTwin = modelFaceTwin;
+                        } else if (morphTwinCount == 1u) {
+                            samePluginMortalTwin = uniqueMorphTwin;
+                        }
+                    }
+                }
+            }
+            if (samePluginMortalTwin) {
+                candidate = samePluginMortalTwin;
+            } else if (candidate->morphRace && !IsEffectiveChildRace(candidate->morphRace)) {
+                candidate = candidate->morphRace;
+            }
         }
 
         const std::string_view unwrappedEdid =

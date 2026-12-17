@@ -1595,17 +1595,95 @@ namespace MORWHA::Engine {
             return result;
         }
 
-        const auto* txstSet = IsEffectiveChildRace(resolvedRace)
+        const bool isChildRace = IsEffectiveChildRace(resolvedRace);
+        const auto* txstSet = isChildRace
             ? GetOrGenerateChildArchetypeTextureSets(*coat, sex)
             : GetOrGenerateArchetypeTextureSets(*coat, sex);
         if (!txstSet) {
             return result;
         }
 
-        result.faceTextureSet = txstSet->faceTxst;
+        // Detect unisex / female-head-UV male custom races structurally (by comparing the male
+        // kFace headpart's kChargenMorph .tri against the canonical family's female vs male .tri,
+        // or exact model equality with the race's own female kFace) so male bodies keep male body
+        // and hand maps while female-UV male faces receive female-UV hybrid face maps.
+        Foundation::Sex faceSex = sex;
+        if (!isChildRace && sex == Foundation::Sex::Male && baseFaceHeadPart != nullptr) {
+            auto normAsset = [](const char* raw) -> std::string {
+                if (!raw || raw[0] == '\0') {
+                    return {};
+                }
+                std::string out;
+                for (const unsigned char ch : std::string_view(raw)) {
+                    out.push_back((ch == '/') ? '\\' : static_cast<char>(std::tolower(ch)));
+                }
+                while (!out.empty() && (out.front() == '\\' || out.front() == ' ')) {
+                    out.erase(0u, 1u);
+                }
+                if (out.starts_with("data\\")) {
+                    out.erase(0u, 5u);
+                }
+                if (out.starts_with("meshes\\")) {
+                    out.erase(0u, 7u);
+                }
+                return out;
+            };
+
+            const std::string maleTri = normAsset(
+                baseFaceHeadPart->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str());
+            bool usesFemaleHeadUv = false;
+
+            if (const auto* femFace = resolvedRace->GetHeadPartByType(
+                    RE::BGSHeadPart::HeadPartType::kFace, RE::SEX::kFemale)) {
+                const std::string maleModel = normAsset(baseFaceHeadPart->model.c_str());
+                const std::string femModel = normAsset(femFace->model.c_str());
+                if (baseFaceHeadPart == femFace || (!maleModel.empty() && maleModel == femModel)) {
+                    usesFemaleHeadUv = true;
+                }
+            }
+
+            if (!usesFemaleHeadUv && !maleTri.empty()) {
+                if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+                    const BaseSkinFamily fam = FamilyForCoatGroup(coat->group);
+                    const std::uint32_t canonRaceId =
+                        (fam == BaseSkinFamily::Khajiit)
+                            ? kKhajiitRaceFormId
+                            : ((fam == BaseSkinFamily::Argonian) ? kArgonianRaceFormId : kNordRaceFormId);
+                    if (auto* canonRace = dh->LookupForm<RE::TESRace>(canonRaceId, "Skyrim.esm")) {
+                        const auto* canonFem = canonRace->GetHeadPartByType(
+                            RE::BGSHeadPart::HeadPartType::kFace, RE::SEX::kFemale);
+                        const auto* canonMale = canonRace->GetHeadPartByType(
+                            RE::BGSHeadPart::HeadPartType::kFace, RE::SEX::kMale);
+                        const std::string canonFemTri = canonFem
+                            ? normAsset(canonFem->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str())
+                            : std::string{};
+                        const std::string canonMaleTri = canonMale
+                            ? normAsset(canonMale->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str())
+                            : std::string{};
+                        if (!canonFemTri.empty() && maleTri == canonFemTri && maleTri != canonMaleTri) {
+                            usesFemaleHeadUv = true;
+                        }
+                    }
+                }
+            }
+
+            if (usesFemaleHeadUv) {
+                faceSex = Foundation::Sex::Female;
+            }
+        }
+
+        const GeneratedArchetypeSet* faceTxstSet = txstSet;
+        if (faceSex != sex) {
+            if (const auto* altFaceSet = GetOrGenerateArchetypeTextureSets(*coat, faceSex);
+                altFaceSet && altFaceSet->faceTxst) {
+                faceTxstSet = altFaceSet;
+            }
+        }
+
+        result.faceTextureSet = faceTxstSet->faceTxst;
         if (baseFaceHeadPart) {
             result.faceHeadPartClone =
-                GetOrCreateHybridFaceHeadPartClone(baseFaceHeadPart, txstSet->faceTxst);
+                GetOrCreateHybridFaceHeadPartClone(baseFaceHeadPart, faceTxstSet->faceTxst);
         }
 
         RE::TESObjectARMO* effectiveBaseSkin = baseSkin ? baseSkin : resolvedRace->skin;
