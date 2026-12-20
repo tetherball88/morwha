@@ -12,8 +12,11 @@
 #include <RE/B/BSFaceGenAnimationData.h>
 #include <RE/B/BSGeometry.h>
 #include <RE/B/BSVisit.h>
+#include <RE/N/NiAlphaProperty.h>
 #include <RE/N/NiBooleanExtraData.h>
 #include <RE/N/NiExtraData.h>
+#include <RE/N/NiSkinData.h>
+#include <RE/N/NiSkinInstance.h>
 
 #include <algorithm>
 #include <chrono>
@@ -180,6 +183,96 @@ namespace MORWHA::Engine {
                         actorFormId,
                         baseFormId,
                         repairedCount);
+                }
+            }
+        }
+
+        // Eye NIFs that combine AlphaBlend + AlphaTest at threshold 0 (flags 0x12ED, thresh 0)
+        // on 3D eyelash overlays write depth on alpha=1 soft fringe pixels, producing pale halos.
+        // Clearing AlphaTest when threshold == 0 matches pre-baked FaceGen eye meshes (0x10ED).
+        void SanitizeEyeAlphaProperties(
+            RE::TESNPC* npc,
+            RE::BSFaceGenNiNode* faceNode) {
+            if (!npc || !faceNode || !npc->headParts || npc->numHeadParts <= 0) {
+                return;
+            }
+            for (std::int8_t i = 0; i < npc->numHeadParts; ++i) {
+                const RE::BGSHeadPart* hp = npc->headParts[i];
+                if (!hp || hp->type.get() != RE::BGSHeadPart::HeadPartType::kEyes ||
+                    hp->formEditorID.empty()) {
+                    continue;
+                }
+                if (auto* eyeObj = faceNode->GetObjectByName(hp->formEditorID)) {
+                    RE::BSVisit::TraverseScenegraphGeometries(
+                        eyeObj,
+                        [](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
+                            if (!geom) {
+                                return RE::BSVisit::BSVisitControl::kContinue;
+                            }
+                            auto* alphaProp = geom->GetGeometryRuntimeData().alphaProperty.get();
+                            if (alphaProp &&
+                                alphaProp->GetAlphaBlending() &&
+                                alphaProp->GetAlphaTesting() &&
+                                alphaProp->alphaThreshold == 0u) {
+                                alphaProp->SetAlphaTesting(false);
+                            }
+                            return RE::BSVisit::BSVisitControl::kContinue;
+                        });
+                }
+            }
+        }
+
+        // Third-party face-part NIFs (e.g. brow meshes exported from adult head height) can carry
+        // an uncancelled BSDynamicTriShape local.translate (Z = +120.34) while NiSkinData::rootParentToSkin
+        // is identity (0,0,0), displacing the brows ~6 feet above the actor's head and culling them.
+        // Zeroing uncancelled local.translate restores exact forehead placement (matching pre-baked FaceGeom).
+        void SanitizeUncancelledFacePartTransforms(
+            RE::TESNPC* npc,
+            RE::BSFaceGenNiNode* faceNode,
+            RE::FormID actorFormId) {
+            if (!npc || !faceNode || !npc->headParts || npc->numHeadParts <= 0) {
+                return;
+            }
+            RE::NiUpdateData updateCtx{};
+            for (std::int8_t i = 0; i < npc->numHeadParts; ++i) {
+                const RE::BGSHeadPart* hp = npc->headParts[i];
+                if (!hp || hp->formEditorID.empty()) {
+                    continue;
+                }
+                const auto type = hp->type.get();
+                if (type != RE::BGSHeadPart::HeadPartType::kEyebrows &&
+                    type != RE::BGSHeadPart::HeadPartType::kEyes &&
+                    type != RE::BGSHeadPart::HeadPartType::kFacialHair &&
+                    type != RE::BGSHeadPart::HeadPartType::kScar) {
+                    continue;
+                }
+                if (auto* partObj = faceNode->GetObjectByName(hp->formEditorID)) {
+                    RE::BSVisit::TraverseScenegraphGeometries(
+                        partObj,
+                        [&](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
+                            if (!geom || !IsFinitePoint(geom->local.translate)) {
+                                return RE::BSVisit::BSVisitControl::kContinue;
+                            }
+                            const float localLen = geom->local.translate.Length();
+                            if (localLen <= 20.0f) {
+                                return RE::BSVisit::BSVisitControl::kContinue;
+                            }
+                            const auto* skin = geom->GetGeometryRuntimeData().skinInstance.get();
+                            if (skin && skin->skinData &&
+                                skin->skinData->rootParentToSkin.translate.Length() < 1.0f) {
+                                const RE::NiPoint3 prev = geom->local.translate;
+                                geom->local.translate = RE::NiPoint3{ 0.0f, 0.0f, 0.0f };
+                                geom->Update(updateCtx);
+                                MORWHA_LOG_INFO(
+                                    "Mortal3dSyncService: Zeroed uncancelled local.translate ({:.2f},{:.2f},{:.2f}) on FaceGen part '{}' for actor {:08X}",
+                                    prev.x,
+                                    prev.y,
+                                    prev.z,
+                                    hp->formEditorID.c_str(),
+                                    actorFormId);
+                            }
+                            return RE::BSVisit::BSVisitControl::kContinue;
+                        });
                 }
             }
         }
@@ -543,6 +636,8 @@ namespace MORWHA::Engine {
                     if (entryOpt->earMorphDeltas && !entryOpt->earMorphDeltas->empty()) {
                         ApplyActorEarMorphIfNeeded(npc, faceNode, *entryOpt->earMorphDeltas);
                     }
+                    SanitizeEyeAlphaProperties(npc, faceNode);
+                    SanitizeUncancelledFacePartTransforms(npc, faceNode, actorPtr->GetFormID());
                     applyingSync_.store(false, std::memory_order_release);
 
                     const auto& accessoryCatalog = ChimeraAccessoryCatalog::GetSingleton();

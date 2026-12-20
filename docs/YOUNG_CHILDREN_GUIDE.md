@@ -30,7 +30,7 @@ M.O.R.W.H.A synthesizes young children (`AgeBracket::Child` / `mkid`) and mature
 
 | Feature | Vanilla Children | RS Children Ecosystem | TK / Simple Children Ecosystem |
 | :--- | :--- | :--- | :--- |
-| **3D Facial Morph Genetics (`chargen.tri`)** | No *(vanilla child heads are static)* | **Yes** *(native `996v` morphs)* | **Yes** *(TK `1,211v` morphs, auto-bound to Kidmer)* |
+| **3D Facial Morph Genetics (`chargen.tri`)** | No *(vanilla child heads are static)* | **Yes** *(native `996v` or High Poly `3,832v` morphs)* | **Yes** *(TK `1,211v` morphs, auto-bound to Kidmer)* |
 | **Human (`Man`) Children** | Built-in (`Skyrim.esm`) | Built-in (*RS Children Overhaul*) | Built-in (*TK Children* / *Simple Children*) |
 | **Elf & Orc (`Mer`) Children** | Optional (*Kidmer*) | **1-mod add-on** (*RS Elven & Beast Children*) | Optional (*Kidmer* + *Charming Children*) |
 | **Khajiit & Argonian (`Beast`) Children** | Optional (*BeastHHBB*) | **1-mod add-on** (*RS Elven & Beast Children*) | Optional (*BeastHHBB*) |
@@ -94,9 +94,11 @@ Install in this exact order (lower items win file conflicts in MO2 / Vortex):
 | :--- | :--- | :--- | :--- | :--- |
 | **1** | **Base Overhaul (Man Children + `996v` Morphs)** | [RS Children Overhaul](https://www.nexusmods.com/skyrimspecialedition/mods/2650) | `RSkyrimChildren.esm`, `RSChildren.esp` | **Required** |
 | **2** | **Mer, Orc, Khajiit & Argonian Children** | [RS Elven and Beast Children](https://www.nexusmods.com/skyrimspecialedition/mods/24901) | `RSChildren.esp` *(replaces base `RSChildren.esp`; keep `RSkyrimChildren.esm` enabled)* | Recommended *(unlocks all 10 races)* |
-| **3** | **Modlist Patches** | Your RS Children NPC / quest patches *(e.g. AI Overhaul, USSEP, etc.)* | Patch `.esp`s | As needed by your load order |
+| **3** | **Optional High Poly Child Head (`3,832v` Morphs)** | [The Younglings - High Poly - RS Children](https://www.nexusmods.com/skyrimspecialedition/mods/179853) | `RSChildrenHP.esp` | Optional *(upgrades Man RS Children to `3,832v` High Poly head, eyes & brows)* |
+| **4** | **Modlist Patches** | Your RS Children NPC / quest patches *(e.g. AI Overhaul, USSEP, etc.)* | Patch `.esp`s | As needed by your load order |
 
 #### Setup Notes & Automatic MORWHA Integration
+- **High Poly Child Head Auto-Detection (*The Younglings* & similar add-ons)**: M.O.R.W.H.A structurally detects add-on high-poly child headpart plugins (`FRTRI003` `chargen.tri` `>= 2,000` vertices, e.g., `3,832v` `0RCOChildHeadNordHP` + matched HP eyes & brows) into a dedicated child `HighPolyHead` topology pool (`childHPH ready > 0` in `MORWHA.log`), sharing RS Children's mouth, child hairs, and `hum_child_rsc_*` model-space hybrid skin stencils while keeping Mer/Orc/Beast child races cleanly on their `996v` pool. *(Note: `The Younglings`'s custom KS hairs are baked into vanilla NPC `FaceGeom` NIFs rather than registered as `HDPT`s, so MORWHA-spawned kids pick from RS Children's `kHair` pool or any installed child-exclusive `kHair` `HDPT` pack.)*
 - **Playable vs. Non-Playable FOMOD**: Both options in *RS Children Overhaul* (and *RS Elven and Beast Children*, which strips `kChild` to make child races playable) are recognized by M.O.R.W.H.A for child synthesis without modifying third-party `TESRace` flags; M.O.R.W.H.A applies `TNG_Ignored` + `TNG_Excluded` directly onto its own spawned child `TESNPC`s.
 - **Automatic Child Tail-Bone Splicing**: RS Children ships custom child skeletons (`skeletonkids.nif`) that lack `TailBone01`–`TailBone05`. At `kDataLoaded`, M.O.R.W.H.A automatically splices `TailBone01`–`TailBone05` into a loose VFS override (creating a `.morwha_orig` backup if a loose file already exists) and patches any pre-cached `BSModelDB` prototype in RAM — so animated Khajiit/Argonian tails work on the **very first launch** without restarting.
 - **Model-Space Hybrid Skins**: M.O.R.W.H.A detects RS Children's `996v` mesh and `_msn.dds` maps (`childUv=[F=rsc, M=rsc]`) and binds its dedicated `hum_child_rsc_*` stencils automatically.

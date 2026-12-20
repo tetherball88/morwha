@@ -485,7 +485,8 @@ namespace MORWHA::Engine {
             }
             const auto& indexer = HeadPartPoolIndexer::GetSingleton();
             if (indexer.IsBuilt()) {
-                const auto* pool = indexer.GetPool(candidate, sex, Foundation::TopologyPool::Vanilla);
+                const auto prefTopo = indexer.SelectPreferredTopology(candidate, sex);
+                const auto* pool = indexer.GetPool(candidate, sex, prefTopo);
                 return (pool && pool->primaryFace != nullptr) ? candidate : nullptr;
             }
             return candidate;
@@ -1574,20 +1575,22 @@ namespace MORWHA::Engine {
                 p = Foundation::kUnusedFacePartPreset;
             }
         } else {
+            const bool allowSharedTri =
+                isChildNpc || (spec.donorMode == Foundation::DonorMode::TwoDonorOffspring);
             SanitizeFaceMorphPartsForRace(
                 sanitizedMorphs,
                 resolvedRace,
                 spec.sex,
                 faceRelated,
                 nullptr,
-                spec.donorMode == Foundation::DonorMode::TwoDonorOffspring);
+                allowSharedTri);
             const auto allowedEyes = CollectAllowedMorphPresets(
                 resolvedRace,
                 spec.sex,
                 faceRelated,
                 2u,
                 nullptr,
-                spec.donorMode == Foundation::DonorMode::TwoDonorOffspring);
+                allowSharedTri);
             const auto allowedMouth = CollectAllowedMorphPresets(
                 resolvedRace, spec.sex, faceRelated, 3u, nullptr, false);
             TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
@@ -1685,6 +1688,9 @@ namespace MORWHA::Engine {
                 } else {
                     selectedParts[eyesIdx] = canonChildEye;
                 }
+            } else {
+                selectedParts[eyesIdx] =
+                    accessoryCatalog.ResolveSanitizedChildEyePart(selectedParts[eyesIdx]);
             }
         }
         const auto miscIdx = static_cast<std::size_t>(RE::BGSHeadPart::HeadPartType::kMisc);

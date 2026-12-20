@@ -267,8 +267,8 @@ namespace MORWHA::Engine {
 
             if (childRace) {
                 if (poolIndexer.IsBuilt()) {
-                    if (const auto* pool =
-                            poolIndexer.GetPool(childRace, sex, Foundation::TopologyPool::Vanilla);
+                    const auto prefTopo = poolIndexer.SelectPreferredTopology(childRace, sex);
+                    if (const auto* pool = poolIndexer.GetPool(childRace, sex, prefTopo);
                         pool && pool->primaryFace && pool->primaryFace->model.c_str() &&
                         pool->primaryFace->model.c_str()[0] != '\0') {
                         headModelRel = pool->primaryFace->model.c_str();

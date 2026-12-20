@@ -441,8 +441,11 @@ namespace MORWHA::Engine {
                 if (ResolveRaceFaceRelatedData(race, sex) == nullptr) {
                     continue;
                 }
+                const auto prefTopo = poolIndexer.IsBuilt()
+                    ? poolIndexer.SelectPreferredTopology(race, sex)
+                    : Foundation::TopologyPool::Vanilla;
                 const auto* pool = poolIndexer.IsBuilt()
-                    ? poolIndexer.GetPool(race, sex, Foundation::TopologyPool::Vanilla)
+                    ? poolIndexer.GetPool(race, sex, prefTopo)
                     : nullptr;
                 const RE::BGSHeadPart* primaryFace = pool
                     ? pool->primaryFace

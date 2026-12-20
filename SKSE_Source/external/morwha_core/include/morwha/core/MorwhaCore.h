@@ -537,6 +537,12 @@ namespace MORWHA::Core {
     [[nodiscard]] bool AreEyeMeshUvLayoutsCompatible(
         std::span<const std::uint8_t> eyeNifBytesA,
         std::span<const std::uint8_t> eyeNifBytesB);
+    [[nodiscard]] std::string ExtractEyeNifLashEnvMaskPath(
+        std::span<const std::uint8_t> eyeNifBytes,
+        bool& outHasLashOverlay);
+    [[nodiscard]] bool IsEyeEnvMaskTopHalfBright(std::span<const std::uint8_t> ddsBytes);
+    [[nodiscard]] bool HasStrongChildNativeProportionOffset(
+        std::span<const Foundation::FaceMorphVector> childNativePool) noexcept;
     [[nodiscard]] bool IsHairMeshCrownSparse(std::span<const std::uint8_t> nifBytes);
     [[nodiscard]] std::optional<Foundation::Sex> InferUnflaggedHairSex(
         std::string_view editorId,

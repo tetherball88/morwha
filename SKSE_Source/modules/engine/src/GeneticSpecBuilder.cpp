@@ -279,10 +279,14 @@ namespace MORWHA::Engine {
                 }
             }
 
-            if (juvenileRigKind == Core::JuvenileHeadRigKind::VanillaMorphable) {
+            if (IsEffectiveChildRace(race)) {
                 const auto childNativePool =
                     HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(race, sex);
-                if (childNativePool.size() >= 3u) {
+                const bool useNativeChildAnchors =
+                    (childNativePool.size() >= 3u) &&
+                    ((juvenileRigKind == Core::JuvenileHeadRigKind::VanillaMorphable) ||
+                     Core::HasStrongChildNativeProportionOffset(childNativePool));
+                if (useNativeChildAnchors) {
                     ctx.anchorMorphs = Core::SampleAnchorFromPool(
                         childNativePool,
                         Foundation::Seed64{ rngSeed ^ 0xA4C0FFEE12345678ull },
@@ -466,15 +470,18 @@ namespace MORWHA::Engine {
                         }
                     }
                 }
+                const RE::TESRace* effectiveSecondRace = isChildSpec ? nullptr : optionalSecondRaceForNoseEyes;
+                const bool allowSharedTriForSanitize = isChildSpec;
                 SanitizeFaceMorphPartsForRace(
                     spec.faceMorphs,
                     targetRace,
                     targetSex,
                     faceRelated,
-                    optionalSecondRaceForNoseEyes);
+                    effectiveSecondRace,
+                    allowSharedTriForSanitize);
                 {
                     const auto allowedEyesForTarget = CollectAllowedMorphPresets(
-                        targetRace, targetSex, faceRelated, 2u, optionalSecondRaceForNoseEyes, false);
+                        targetRace, targetSex, faceRelated, 2u, effectiveSecondRace, allowSharedTriForSanitize);
                     const auto allowedMouthForTarget = CollectAllowedMorphPresets(
                         targetRace, targetSex, faceRelated, 3u, nullptr, false);
                     const auto tOrbStart = std::chrono::steady_clock::now();
@@ -808,12 +815,16 @@ namespace MORWHA::Engine {
                                ? HeadPartPoolIndexer::HaveCompatibleEyeUvLayout(cand, refEye)
                                : HeadPartPoolIndexer::HaveCompatibleEyeGeometry(cand, refEye);
                 };
-                const auto* otherPool =
-                    (optionalOtherParentRaceForEyes != nullptr &&
-                     optionalOtherParentRaceForEyes != targetRace)
-                        ? HeadPartPoolIndexer::GetSingleton().GetPool(
-                              optionalOtherParentRaceForEyes, targetSex, chosenTopology)
-                        : nullptr;
+                const auto* otherPool = [&]() -> const RaceSexHeadPartPool* {
+                    if (optionalOtherParentRaceForEyes == nullptr ||
+                        optionalOtherParentRaceForEyes == targetRace) {
+                        return nullptr;
+                    }
+                    const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+                    const auto otherTopo =
+                        indexer.SelectPreferredTopology(optionalOtherParentRaceForEyes, targetSex);
+                    return indexer.GetPool(optionalOtherParentRaceForEyes, targetSex, otherTopo);
+                }();
 
                 if (preferOtherParentEyes && otherPool && !otherPool->eyes.empty()) {
                     auto& cache = TriProjectorCache::GetSingleton();
@@ -852,8 +863,11 @@ namespace MORWHA::Engine {
                     if (isChildTarget && targetRace->morphRace &&
                         !IsEffectiveChildRace(targetRace->morphRace) &&
                         targetRace->morphRace != optionalOtherParentRaceForEyes) {
-                        if (const auto* adultBasePool = HeadPartPoolIndexer::GetSingleton().GetPool(
-                                targetRace->morphRace, targetSex, chosenTopology)) {
+                        const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+                        const auto adultTopo =
+                            indexer.SelectPreferredTopology(targetRace->morphRace, targetSex);
+                        if (const auto* adultBasePool = indexer.GetPool(
+                                targetRace->morphRace, targetSex, adultTopo)) {
                             auto& cache = TriProjectorCache::GetSingleton();
                             for (RE::BGSHeadPart* cand : adultBasePool->eyes) {
                                 if (!isCompatibleCrossPoolEye(cand) ||

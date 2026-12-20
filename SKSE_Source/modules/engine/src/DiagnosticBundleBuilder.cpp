@@ -1102,6 +1102,7 @@ namespace MORWHA::Engine {
             { "hdtSmpLoaded", dpf.IsSmpLoaded() },
             { "skeeOverrideAvailable", SkeeOverlayClient::GetSingleton().IsAvailable() },
             { "highPolyHeadIndexed", HeadPartPoolIndexer::GetSingleton().IsHighPolyHeadAvailable() },
+            { "childHighPolyHeadIndexed", HeadPartPoolIndexer::GetSingleton().IsChildHighPolyHeadAvailable() },
             { "registeredSpecCount", input.registeredSpecCount },
             { "uncommittedSpecCount", input.uncommittedSpecCount },
             { "targetResolutionSource", input.targetResolutionSource },

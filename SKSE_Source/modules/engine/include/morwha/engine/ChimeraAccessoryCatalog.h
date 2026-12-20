@@ -99,6 +99,13 @@ namespace MORWHA::Engine {
             RE::BGSHeadPart* canonicalChildEye,
             const RE::BGSHeadPart* donorEyeSource);
 
+        /// When a child eye headpart uses a 3D eyelash/AO overlay shell (`V < 0.5`) whose NIF
+        /// embeds a dark-lash environment mask, while its assigned `BGSTextureSet` points to a
+        /// bright top-half mask (e.g. from a third-party eye replacer), returns a cached runtime
+        /// clone binding the NIF's dark-lash mask without mutating any third-party form.
+        [[nodiscard]] RE::BGSHeadPart* ResolveSanitizedChildEyePart(
+            RE::BGSHeadPart* childEyePart);
+
         void RegisterLiveTailCapableChildRace(RE::TESRace* childRace);
 
         [[nodiscard]] RE::BGSHeadPart* ResolveRaceCompatibleAccessoryHeadPart(

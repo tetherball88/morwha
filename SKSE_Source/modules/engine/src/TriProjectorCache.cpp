@@ -287,7 +287,15 @@ namespace MORWHA::Engine {
                 });
             }
         };
-        for (const auto topo : { Foundation::TopologyPool::Vanilla, Foundation::TopologyPool::HighPolyHead }) {
+        const std::array<Foundation::TopologyPool, 2> eyeTopoOrder =
+            (topology == Foundation::TopologyPool::HighPolyHead)
+                ? std::array<Foundation::TopologyPool, 2>{
+                      Foundation::TopologyPool::HighPolyHead,
+                      Foundation::TopologyPool::Vanilla }
+                : std::array<Foundation::TopologyPool, 2>{
+                      Foundation::TopologyPool::Vanilla,
+                      Foundation::TopologyPool::HighPolyHead };
+        for (const auto topo : eyeTopoOrder) {
             const auto* eyePool = poolIndexer.GetPool(race, sex, topo);
             if (!eyePool) {
                 continue;
@@ -300,6 +308,7 @@ namespace MORWHA::Engine {
 
         // Deduplicated mouth candidates (preserving face topology order + race kMisc fallback).
         const bool faceIsHph =
+            (topology == Foundation::TopologyPool::HighPolyHead) ||
             HeadPartPoolIndexer::ContainsCaseInsensitive(desc.chargenPath, "high poly head") ||
             HeadPartPoolIndexer::ContainsCaseInsensitive(desc.chargenPath, "kl\\");
         const std::array<Foundation::TopologyPool, 2> mouthTopoOrder =
@@ -836,8 +845,9 @@ namespace MORWHA::Engine {
 
         const auto juvenileKind = Core::GetRaceRigJuvenileKind(canon->rig);
         const bool useChildNativePool =
-            (juvenileKind == Core::JuvenileHeadRigKind::VanillaMorphable) &&
-            (desc.childNativeAnchorPool.size() >= 3u);
+            (desc.childNativeAnchorPool.size() >= 3u) &&
+            ((juvenileKind == Core::JuvenileHeadRigKind::VanillaMorphable) ||
+             Core::HasStrongChildNativeProportionOffset(desc.childNativeAnchorPool));
         const auto& effectiveAnchorPool =
             useChildNativePool ? desc.childNativeAnchorPool : desc.anchorPool;
         auto targetRig = Core::CreateTargetRig(
@@ -1567,14 +1577,16 @@ namespace MORWHA::Engine {
             faceRelated = ResolveRaceFaceRelatedData(unwrappedTarget, targetSex);
             morphAllowRace = unwrappedTarget;
         }
-        std::vector<std::int32_t> allowedNose =
-            ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 0u);
-        std::vector<std::int32_t> allowedEyes =
-            ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 2u);
+        std::vector<std::int32_t> allowedNose = effectiveJuvenile
+            ? CollectAllowedMorphPresets(morphAllowRace, targetSex, faceRelated, 0u, nullptr, true)
+            : ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 0u);
+        std::vector<std::int32_t> allowedEyes = effectiveJuvenile
+            ? CollectAllowedMorphPresets(morphAllowRace, targetSex, faceRelated, 2u, nullptr, true)
+            : ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 2u);
         const auto allowedMouth = ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 3u);
 
         const RE::TESRace* secondRaceForNoseEyes = nullptr;
-        if (allowCrossRaceMorphs && !isOneDonorRelative && donorA && donorB &&
+        if (!effectiveJuvenile && allowCrossRaceMorphs && !isOneDonorRelative && donorA && donorB &&
             donorA->unwrappedDonorRace && donorB->unwrappedDonorRace &&
             donorA->unwrappedDonorRace != donorB->unwrappedDonorRace) {
             const auto* canonA = GetOrBuildCanonicalTriAsset(

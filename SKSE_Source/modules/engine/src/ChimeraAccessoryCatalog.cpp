@@ -488,6 +488,10 @@ namespace MORWHA::Engine {
                             nordChildRace, sex, Foundation::TopologyPool::Vanilla)) {
                         recordChildMouthModel(vPool->primaryMouth);
                     }
+                    if (const auto* hPool = indexer.GetPool(
+                            nordChildRace, sex, Foundation::TopologyPool::HighPolyHead)) {
+                        recordChildMouthModel(hPool->primaryMouth);
+                    }
                 }
             }
         }
@@ -896,14 +900,176 @@ namespace MORWHA::Engine {
         AppendUniqueRaces(clonedTailArgonian_, single);
     }
 
+    namespace {
+
+        [[nodiscard]] std::string NormalizeRelativeTexturePath(std::string_view raw) {
+            std::string clean(raw);
+            for (char& ch : clean) {
+                if (ch == '/') {
+                    ch = '\\';
+                }
+            }
+            while (!clean.empty() && (clean.front() == '\\' || clean.front() == ' ')) {
+                clean.erase(0u, 1u);
+            }
+            std::string low = clean;
+            for (char& ch : low) {
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (low.starts_with("data\\")) {
+                clean.erase(0u, 5u);
+                low.erase(0u, 5u);
+            }
+            if (low.starts_with("textures\\")) {
+                clean.erase(0u, 9u);
+            }
+            return clean;
+        }
+
+        [[nodiscard]] bool ResolveDarkLashReplacementMask(
+            const RE::BGSHeadPart* eyePart,
+            const RE::BGSTextureSet* activeTxst,
+            std::string& outDarkEnvMaskRel) {
+            outDarkEnvMaskRel.clear();
+            if (!eyePart || !activeTxst || !eyePart->model.c_str() || eyePart->model.c_str()[0] == '\0') {
+                return false;
+            }
+            const char* txstMaskRaw =
+                const_cast<RE::BGSTextureSet*>(activeTxst)
+                    ->GetTexturePath(RE::BSTextureSet::Texture::kEnvironmentMask);
+            if (!txstMaskRaw || txstMaskRaw[0] == '\0') {
+                return false;
+            }
+            std::vector<std::uint8_t> nifBytes;
+            if (!ReadVfsFileBytes(BuildMeshVfsPath(eyePart->model.c_str()), nifBytes)) {
+                return false;
+            }
+            bool hasLashOverlay = false;
+            const std::string nifMaskRaw =
+                Core::ExtractEyeNifLashEnvMaskPath(nifBytes, hasLashOverlay);
+            if (!hasLashOverlay || nifMaskRaw.empty()) {
+                return false;
+            }
+            const std::string nifMaskRel = NormalizeRelativeTexturePath(nifMaskRaw);
+            const std::string txstMaskRel = NormalizeRelativeTexturePath(txstMaskRaw);
+            if (nifMaskRel.empty() ||
+                HeadPartPoolIndexer::EqualsCaseInsensitive(nifMaskRel, txstMaskRel)) {
+                return false;
+            }
+            std::vector<std::uint8_t> txstMaskBytes;
+            if (!ReadVfsFileBytes(BuildTextureVfsPath(txstMaskRel), txstMaskBytes) ||
+                !Core::IsEyeEnvMaskTopHalfBright(txstMaskBytes)) {
+                return false;
+            }
+            std::vector<std::uint8_t> nifMaskBytes;
+            if (!ReadVfsFileBytes(BuildTextureVfsPath(nifMaskRel), nifMaskBytes) ||
+                Core::IsEyeEnvMaskTopHalfBright(nifMaskBytes)) {
+                return false;
+            }
+            outDarkEnvMaskRel = nifMaskRel;
+            return true;
+        }
+
+        [[nodiscard]] RE::BGSTextureSet* CloneTextureSetWithEnvMask(
+            const RE::BGSTextureSet* srcTxst,
+            std::string_view darkEnvMaskRel,
+            std::string_view editorId) {
+            if (!srcTxst || darkEnvMaskRel.empty()) {
+                return nullptr;
+            }
+            auto* dst = RE::IFormFactory::Create<RE::BGSTextureSet>();
+            if (!dst) {
+                return nullptr;
+            }
+            dst->flags = srcTxst->flags;
+            for (std::uint32_t s = 0u; s < RE::BSTextureSet::Textures::kTotal; ++s) {
+                const auto slot = static_cast<RE::BSTextureSet::Texture>(s);
+                if (const char* p = const_cast<RE::BGSTextureSet*>(srcTxst)->GetTexturePath(slot);
+                    p && p[0] != '\0') {
+                    dst->textures[slot].textureName = p;
+                }
+            }
+            const std::string maskOwned(darkEnvMaskRel);
+            dst->textures[RE::BSTextureSet::Texture::kEnvironmentMask].textureName = maskOwned.c_str();
+            const std::string edidOwned(editorId);
+            dst->SetFormEditorID(edidOwned.c_str());
+            dst->InitItem();
+            return dst;
+        }
+
+    }  // namespace
+
+    RE::BGSHeadPart* ChimeraAccessoryCatalog::ResolveSanitizedChildEyePart(
+        RE::BGSHeadPart* childEyePart) {
+        if (!childEyePart || !childEyePart->textureSet) {
+            return childEyePart;
+        }
+        const std::uint64_t cacheKey =
+            (static_cast<std::uint64_t>(childEyePart->GetFormID()) << 32u) |
+            static_cast<std::uint64_t>(childEyePart->GetFormID());
+        if (const auto it = runtimeChildEyeCache_.find(cacheKey);
+            it != runtimeChildEyeCache_.end()) {
+            return it->second;
+        }
+        std::string darkMaskRel;
+        if (!ResolveDarkLashReplacementMask(childEyePart, childEyePart->textureSet, darkMaskRel)) {
+            runtimeChildEyeCache_.emplace(cacheKey, childEyePart);
+            return childEyePart;
+        }
+        const std::string txEdid =
+            std::format("MORWHA_TxChildEyeSafe_{:08X}", childEyePart->GetFormID());
+        auto* cleanTxst = CloneTextureSetWithEnvMask(childEyePart->textureSet, darkMaskRel, txEdid);
+        if (!cleanTxst) {
+            return childEyePart;
+        }
+        auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();
+        if (!clone) {
+            return childEyePart;
+        }
+        clone->formFlags = childEyePart->formFlags & ~RE::BGSHeadPart::RecordFlags::kNonPlayable;
+        clone->SetFullName(childEyePart->GetFullName());
+        CopyModelTextureSwap(*clone, *childEyePart);
+        clone->flags = childEyePart->flags |
+                       RE::BGSHeadPart::Flag::kMale |
+                       RE::BGSHeadPart::Flag::kFemale;
+        clone->type = childEyePart->type;
+        clone->textureSet = cleanTxst;
+        clone->color = childEyePart->color;
+        clone->validRaces = humanoidValidRacesList_
+            ? humanoidValidRacesList_
+            : childEyePart->validRaces;
+        for (std::size_t i = 0u; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
+            clone->morphs[i] = childEyePart->morphs[i];
+        }
+        for (auto* extra : childEyePart->extraParts) {
+            if (extra) {
+                clone->extraParts.push_back(extra);
+            }
+        }
+        const std::string edid =
+            std::format("MORWHA_ChildEyeSafe_{:08X}", childEyePart->GetFormID());
+        clone->SetFormEditorID(edid.c_str());
+        clone->InitItem();
+
+        MORWHA_LOG_INFO(
+            "ChimeraAccessoryCatalog: Sanitized bright-lash eye envMask on child eye {:08X} ('{}') -> '{}'",
+            childEyePart->GetFormID(),
+            childEyePart->GetFormEditorID() ? childEyePart->GetFormEditorID() : "",
+            darkMaskRel);
+
+        runtimeChildEyeCache_.emplace(cacheKey, clone);
+        runtimeChildEyeSet_.push_back(clone);
+        return clone;
+    }
+
     RE::BGSHeadPart* ChimeraAccessoryCatalog::GetOrCreateChildEyeClone(
         RE::BGSHeadPart* canonicalChildEye,
         const RE::BGSHeadPart* donorEyeSource) {
         if (!canonicalChildEye || !donorEyeSource || canonicalChildEye == donorEyeSource) {
-            return canonicalChildEye;
+            return ResolveSanitizedChildEyePart(canonicalChildEye);
         }
         if (!HeadPartPoolIndexer::HaveCompatibleEyeUvLayout(canonicalChildEye, donorEyeSource)) {
-            return canonicalChildEye;
+            return ResolveSanitizedChildEyePart(canonicalChildEye);
         }
 
         const std::uint64_t cacheKey =
@@ -928,11 +1094,11 @@ namespace MORWHA::Engine {
                 }
             }
             if (diffuseRel.empty()) {
-                return canonicalChildEye;
+                return ResolveSanitizedChildEyePart(canonicalChildEye);
             }
             eyeTxst = RE::IFormFactory::Create<RE::BGSTextureSet>();
             if (!eyeTxst) {
-                return canonicalChildEye;
+                return ResolveSanitizedChildEyePart(canonicalChildEye);
             }
             eyeTxst->flags = RE::BGSTextureSet::Flag::kNone;
             if (canonicalChildEye->textureSet) {
@@ -944,26 +1110,23 @@ namespace MORWHA::Engine {
                     }
                 }
             }
-            std::string cleanDiff = diffuseRel;
-            for (char& ch : cleanDiff) {
-                if (ch == '/') ch = '\\';
-            }
-            std::string lowDiff = cleanDiff;
-            for (char& ch : lowDiff) {
-                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            }
-            if (lowDiff.starts_with("data\\")) {
-                cleanDiff.erase(0u, 5u);
-                lowDiff.erase(0u, 5u);
-            }
-            if (lowDiff.starts_with("textures\\")) {
-                cleanDiff.erase(0u, 9u);
-            }
+            const std::string cleanDiff = NormalizeRelativeTexturePath(diffuseRel);
             eyeTxst->textures[RE::BSTextureSet::Texture::kDiffuse].textureName = cleanDiff.c_str();
             const std::string txEdid =
                 std::format("MORWHA_TxChildEye_{:08X}", donorEyeSource->GetFormID());
             eyeTxst->SetFormEditorID(txEdid.c_str());
             eyeTxst->InitItem();
+        }
+
+        if (std::string darkMaskRel;
+            ResolveDarkLashReplacementMask(canonicalChildEye, eyeTxst, darkMaskRel)) {
+            const std::string txEdid = std::format(
+                "MORWHA_TxChildEyeSafe_{:08X}_{:08X}",
+                canonicalChildEye->GetFormID(),
+                donorEyeSource->GetFormID());
+            if (auto* cleanTxst = CloneTextureSetWithEnvMask(eyeTxst, darkMaskRel, txEdid)) {
+                eyeTxst = cleanTxst;
+            }
         }
 
         auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();

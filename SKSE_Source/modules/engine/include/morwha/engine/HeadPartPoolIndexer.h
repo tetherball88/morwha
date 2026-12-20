@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace RE {
@@ -80,6 +81,7 @@ namespace MORWHA::Engine {
 
         [[nodiscard]] bool IsBuilt() const noexcept { return built_; }
         [[nodiscard]] bool IsHighPolyHeadAvailable() const noexcept { return highPolyHeadAvailable_; }
+        [[nodiscard]] bool IsChildHighPolyHeadAvailable() const noexcept { return childHighPolyHeadAvailable_; }
 
         [[nodiscard]] Foundation::TopologyPool SelectPreferredTopology(
             const RE::TESRace* race,
@@ -161,11 +163,13 @@ namespace MORWHA::Engine {
         std::unordered_map<std::uint64_t, DualTopologyPools> pools_{};
         std::unordered_map<std::uint64_t, std::array<std::vector<std::int32_t>, 4>> nativeMorphPresets_{};
         std::unordered_map<std::uint64_t, std::vector<Foundation::FaceMorphVector>> childNativeMorphSamples_{};
+        std::unordered_set<const RE::BGSHeadPart*> childHighPolyParts_{};
         std::vector<std::string> humanoidChargenTris_{};
         mutable std::mutex crownBaldHairMutex_{};
         mutable std::unordered_map<std::string, bool> crownBaldHairCache_{};
         bool built_{ false };
         bool highPolyHeadAvailable_{ false };
+        bool childHighPolyHeadAvailable_{ false };
     };
 
 }  // namespace MORWHA::Engine
