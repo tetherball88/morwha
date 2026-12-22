@@ -82,6 +82,6 @@ MORWHA_TEST(FaceAnchorPreset, RejectSculptedMalformedAndLoadStarterAnchors) {
     MORWHA_REQUIRE(!anchorsDir.empty());
     FaceAnchorDirLoadStats stats{};
     const auto presets = LoadFaceAnchorsFromDirectory(anchorsDir, &stats, true);
-    MORWHA_CHECK_EQ(stats.presetsLoaded, 8u);
-    MORWHA_CHECK_EQ(presets.size(), 8u);
+    MORWHA_CHECK_EQ(stats.presetsLoaded, 16u);
+    MORWHA_CHECK_EQ(presets.size(), 16u);
 }

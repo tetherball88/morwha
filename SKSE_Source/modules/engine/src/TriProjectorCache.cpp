@@ -1755,6 +1755,41 @@ namespace MORWHA::Engine {
             canon->rig, faceMorphs, allowedEyesPresets, allowedMouthPresets, effectiveJuvenile, targetSex);
     }
 
+    void TriProjectorCache::SampleProceduralDiscretePresetsForTarget(
+        RE::TESRace* targetRace,
+        Foundation::Sex targetSex,
+        Foundation::TopologyPool targetTopology,
+        Foundation::FaceMorphVector& faceMorphs,
+        std::span<const std::int32_t> allowedNosePresets,
+        std::span<const std::int32_t> allowedEyesPresets,
+        std::span<const std::int32_t> allowedMouthPresets,
+        bool isJuvenileTarget,
+        Foundation::Seed64 seed) {
+        if (!targetRace) {
+            return;
+        }
+        const bool effectiveJuvenile = isJuvenileTarget || IsEffectiveChildRace(targetRace);
+        RE::TESRace* unwrapped =
+            UnwrapToPlayableSynthesisRace(targetRace, targetSex, effectiveJuvenile);
+        if (!unwrapped) {
+            unwrapped = targetRace;
+        }
+        const CanonicalTriAsset* canon =
+            GetOrBuildCanonicalTriAsset(unwrapped, targetSex, targetTopology);
+        if (!canon || !canon->rig) {
+            return;
+        }
+        Core::SampleProceduralDiscretePresets(
+            canon->rig,
+            faceMorphs,
+            allowedNosePresets,
+            allowedEyesPresets,
+            allowedMouthPresets,
+            targetSex,
+            effectiveJuvenile,
+            seed);
+    }
+
     std::vector<float> TriProjectorCache::ComputeSpecCrossRaceEarDeltas(
         RE::TESRace* targetRace,
         RE::TESRace* secondaryRace,
@@ -1832,6 +1867,43 @@ namespace MORWHA::Engine {
             return {};
         }
         return Core::BuildJuvenileMouthNeutralizationDeltas(canonTarget->rig);
+    }
+
+    std::vector<float> TriProjectorCache::ComputeSpecAdultFemaleContourDeltas(
+        RE::TESRace* targetRace,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology,
+        Foundation::Seed64 seed,
+        float donorModeScale) {
+        if (!targetRace || sex != Foundation::Sex::Female ||
+            IsEffectiveChildRace(targetRace) || donorModeScale <= 1.0e-4f) {
+            return {};
+        }
+        RE::TESRace* unwrappedTarget =
+            UnwrapToPlayableSynthesisRace(targetRace, sex, /*allowChildRace=*/false);
+        if (!unwrappedTarget) {
+            unwrappedTarget = targetRace;
+        }
+        if (IsEffectiveChildRace(unwrappedTarget) ||
+            ResolveRaceGroup(unwrappedTarget) != Core::RaceGroup::Humanoid) {
+            return {};
+        }
+
+        const std::string normKey = Core::NormalizeRaceKey(
+            unwrappedTarget->GetFormEditorID() ? unwrappedTarget->GetFormEditorID() : "");
+        const float raceScale = (normKey == "orc") ? 0.45f : 1.0f;
+        const float effectiveScale = donorModeScale * raceScale;
+        if (effectiveScale <= 1.0e-4f) {
+            return {};
+        }
+
+        const CanonicalTriAsset* canonTarget =
+            GetOrBuildCanonicalTriAsset(unwrappedTarget, sex, topology);
+        if (!canonTarget || !canonTarget->chargenTri) {
+            return {};
+        }
+        return Core::BuildAdultFemaleMandibleContourDeltas(
+            canonTarget->chargenTri, seed, effectiveScale);
     }
 
 }  // namespace MORWHA::Engine

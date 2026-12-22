@@ -230,6 +230,17 @@ namespace MORWHA::Engine {
             std::span<const std::int32_t> allowedMouthPresets = {},
             bool isJuvenileTarget = false);
 
+        void SampleProceduralDiscretePresetsForTarget(
+            RE::TESRace* targetRace,
+            Foundation::Sex targetSex,
+            Foundation::TopologyPool targetTopology,
+            Foundation::FaceMorphVector& faceMorphs,
+            std::span<const std::int32_t> allowedNosePresets,
+            std::span<const std::int32_t> allowedEyesPresets,
+            std::span<const std::int32_t> allowedMouthPresets,
+            bool isJuvenileTarget,
+            Foundation::Seed64 seed);
+
         [[nodiscard]] std::vector<float> ComputeSpecCrossRaceEarDeltas(
             RE::TESRace* targetRace,
             RE::TESRace* secondaryRace,
@@ -246,6 +257,13 @@ namespace MORWHA::Engine {
             RE::TESRace* targetRace,
             Foundation::Sex sex,
             Foundation::TopologyPool topology);
+
+        [[nodiscard]] std::vector<float> ComputeSpecAdultFemaleContourDeltas(
+            RE::TESRace* targetRace,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology,
+            Foundation::Seed64 seed,
+            float donorModeScale = 1.0f);
 
     private:
         struct CanonicalTriAsset {

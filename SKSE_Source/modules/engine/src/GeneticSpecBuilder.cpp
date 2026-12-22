@@ -20,13 +20,19 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
+
+#include <RE/B/BGSVoiceType.h>
+#include <RE/T/TESDataHandler.h>
 
 namespace MORWHA::Engine {
 
@@ -429,7 +435,8 @@ namespace MORWHA::Engine {
             const ExtractedEngineDonor* optionalSecondaryDonor,
             Foundation::AgeBracket requestedAgeBracket,
             bool preferOtherParentEyes,
-            bool preferOtherParentBrows) {
+            bool preferOtherParentBrows,
+            bool preserveSolvedDiscreteParts) {
             const auto tAssembleStart = std::chrono::steady_clock::now();
             double orbitalMs = 0.0;
             double childDefaultsMs = 0.0;
@@ -480,11 +487,27 @@ namespace MORWHA::Engine {
                     effectiveSecondRace,
                     allowSharedTriForSanitize);
                 {
+                    const auto allowedNoseForTarget = CollectAllowedMorphPresets(
+                        targetRace, targetSex, faceRelated, 0u, effectiveSecondRace, allowSharedTriForSanitize);
                     const auto allowedEyesForTarget = CollectAllowedMorphPresets(
                         targetRace, targetSex, faceRelated, 2u, effectiveSecondRace, allowSharedTriForSanitize);
                     const auto allowedMouthForTarget = CollectAllowedMorphPresets(
                         targetRace, targetSex, faceRelated, 3u, nullptr, false);
                     const auto tOrbStart = std::chrono::steady_clock::now();
+                    if (!preserveSolvedDiscreteParts &&
+                        (donorMode == Foundation::DonorMode::ZeroDonorProcedural ||
+                         optionalPrimaryDonor == nullptr)) {
+                        TriProjectorCache::GetSingleton().SampleProceduralDiscretePresetsForTarget(
+                            targetRace,
+                            targetSex,
+                            chosenTopology,
+                            spec.faceMorphs,
+                            allowedNoseForTarget,
+                            allowedEyesForTarget,
+                            allowedMouthForTarget,
+                            isChildSpec,
+                            seed);
+                    }
                     TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
                         targetRace,
                         targetSex,
@@ -675,9 +698,13 @@ namespace MORWHA::Engine {
                 appendChosenPart(beard);
             }
 
-            const float scarProb = (donorMode == Foundation::DonorMode::TwoDonorOffspring)
-                                       ? std::clamp(settings.offspringScarChance, 0.0f, 1.0f)
-                                       : std::clamp(settings.defaultScarChance, 0.0f, 1.0f);
+            float scarProb = (donorMode == Foundation::DonorMode::TwoDonorOffspring)
+                                 ? std::clamp(settings.offspringScarChance, 0.0f, 1.0f)
+                                 : std::clamp(settings.defaultScarChance, 0.0f, 1.0f);
+            if (donorMode == Foundation::DonorMode::ZeroDonorProcedural &&
+                targetSex == Foundation::Sex::Female) {
+                scarProb *= 0.25f;
+            }
             if (!isChildSpec && settings.allowScars && scarProb > 0.0f &&
                 std::bernoulli_distribution(static_cast<double>(scarProb))(rng) &&
                 pool && !pool->scars.empty()) {
@@ -904,6 +931,263 @@ namespace MORWHA::Engine {
 
     }  // namespace Detail
 
+    namespace {
+
+        constexpr std::uint32_t kPlayerBaseNpcFormId = 0x00000007u;
+        constexpr std::uint32_t kActorTypeUndeadKeywordFormId = 0x00013796u;
+        constexpr std::uint32_t kActorTypeGhostKeywordFormId = 0x000D205Eu;
+        constexpr std::uint32_t kMaleOldGrumpyVoiceFormId = 0x00013ADAu;
+        constexpr std::uint32_t kMaleOldKindlyVoiceFormId = 0x00013ADBu;
+        constexpr std::uint32_t kFemaleOldGrumpyVoiceFormId = 0x00013AE1u;
+        constexpr std::uint32_t kFemaleOldKindlyVoiceFormId = 0x00013AE2u;
+
+        [[nodiscard]] bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) noexcept {
+            if (a.size() != b.size()) {
+                return false;
+            }
+            for (std::size_t i = 0u; i < a.size(); ++i) {
+                const auto ca = static_cast<unsigned char>(a[i]);
+                const auto cb = static_cast<unsigned char>(b[i]);
+                if (std::tolower(ca) != std::tolower(cb)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool ContainsAsciiIgnoreCase(
+            std::string_view haystack,
+            std::string_view needle) noexcept {
+            if (needle.empty() || haystack.size() < needle.size()) {
+                return false;
+            }
+            for (std::size_t i = 0u; i + needle.size() <= haystack.size(); ++i) {
+                if (EqualsAsciiIgnoreCase(haystack.substr(i, needle.size()), needle)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] bool HasExcludedProceduralDonorEdid(std::string_view edid) noexcept {
+            if (edid.empty()) {
+                return false;
+            }
+            return ContainsAsciiIgnoreCase(edid, "Test") ||
+                   ContainsAsciiIgnoreCase(edid, "Corpse") ||
+                   ContainsAsciiIgnoreCase(edid, "Dead") ||
+                   ContainsAsciiIgnoreCase(edid, "Dummy") ||
+                   ContainsAsciiIgnoreCase(edid, "Preset") ||
+                   ContainsAsciiIgnoreCase(edid, "Chargen") ||
+                   ContainsAsciiIgnoreCase(edid, "MQ101");
+        }
+
+        [[nodiscard]] bool UsesVanillaOldVoiceType(const RE::TESNPC* npc) noexcept {
+            if (!npc || !npc->voiceType) {
+                return false;
+            }
+            const std::uint32_t vid = npc->voiceType->GetFormID();
+            return vid == kMaleOldGrumpyVoiceFormId ||
+                   vid == kMaleOldKindlyVoiceFormId ||
+                   vid == kFemaleOldGrumpyVoiceFormId ||
+                   vid == kFemaleOldKindlyVoiceFormId;
+        }
+
+        [[nodiscard]] std::uint64_t SplitMix64Step(std::uint64_t& state) noexcept {
+            state += 0x9E3779B97F4A7C15ull;
+            std::uint64_t z = state;
+            z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+            return z ^ (z >> 31u);
+        }
+
+        [[nodiscard]] std::vector<RE::TESNPC*> BuildCachedProceduralDonorPool(
+            const RE::TESRace* targetRace,
+            Foundation::Sex wantSex) {
+            std::vector<RE::TESNPC*> preferredPool;
+            std::vector<RE::TESNPC*> adultStrictPool;
+            std::vector<RE::TESNPC*> strictPool;
+            std::vector<RE::TESNPC*> relaxedPool;
+            if (!targetRace || IsEffectiveChildRace(targetRace)) {
+                return strictPool;
+            }
+            auto* dataHandler = RE::TESDataHandler::GetSingleton();
+            if (!dataHandler) {
+                return strictPool;
+            }
+
+            const bool wantFemale = (wantSex == Foundation::Sex::Female);
+            for (auto* npc : dataHandler->GetFormArray<RE::TESNPC>()) {
+                if (!npc || npc->IsDeleted() ||
+                    npc->GetFormID() == kPlayerBaseNpcFormId ||
+                    (npc->GetFormID() >> 24u) == 0xFFu ||
+                    npc->race != targetRace) {
+                    continue;
+                }
+                const auto* originFile = npc->GetFile(0);
+                if (!originFile || EqualsAsciiIgnoreCase(originFile->GetFilename(), "DPF.esp")) {
+                    continue;
+                }
+                const bool isFemale = (npc->GetSex() == RE::SEX::kFemale);
+                if (isFemale != wantFemale) {
+                    continue;
+                }
+                if (npc->HasKeywordID(kActorTypeUndeadKeywordFormId) ||
+                    npc->HasKeywordID(kActorTypeGhostKeywordFormId)) {
+                    continue;
+                }
+                if (npc->actorData.actorBaseFlags.any(
+                        RE::ACTOR_BASE_DATA::Flag::kUsesTemplate,
+                        RE::ACTOR_BASE_DATA::Flag::kSimpleActor,
+                        RE::ACTOR_BASE_DATA::Flag::kIsGhost) ||
+                    npc->baseTemplateForm != nullptr ||
+                    npc->faceNPC != nullptr) {
+                    continue;
+                }
+                if (npc->faceData == nullptr && npc->numHeadParts <= 0) {
+                    continue;
+                }
+
+                relaxedPool.push_back(npc);
+
+                if (!npc->IsUnique() || npc->IsPreset()) {
+                    continue;
+                }
+                const char* fullName = npc->GetFullName();
+                if (!fullName || fullName[0] == '\0') {
+                    continue;
+                }
+                const std::string_view edid =
+                    npc->GetFormEditorID() ? npc->GetFormEditorID() : "";
+                if (HasExcludedProceduralDonorEdid(edid)) {
+                    continue;
+                }
+
+                strictPool.push_back(npc);
+                if (UsesVanillaOldVoiceType(npc)) {
+                    continue;
+                }
+                adultStrictPool.push_back(npc);
+
+                if (wantFemale && npc->faceData != nullptr) {
+                    // Exclude extreme wide-mandible / lantern-chin vanilla FaceData outliers from the
+                    // primary female donor pool when cleaner same-race female donors exist.
+                    if (npc->faceData->morphs[3] >= 0.35f ||
+                        npc->faceData->morphs[14] >= 0.40f ||
+                        npc->faceData->morphs[15] >= 0.35f) {
+                        continue;
+                    }
+                }
+                preferredPool.push_back(npc);
+            }
+
+            if (preferredPool.size() >= 4u) {
+                return preferredPool;
+            }
+            if (adultStrictPool.size() >= 3u) {
+                return adultStrictPool;
+            }
+            if (strictPool.size() >= 2u) {
+                return strictPool;
+            }
+            return relaxedPool;
+        }
+
+        [[nodiscard]] const std::vector<RE::TESNPC*>& GetCachedProceduralDonorPool(
+            const RE::TESRace* race,
+            Foundation::Sex sex) {
+            static std::mutex s_poolMutex;
+            static std::unordered_map<std::uint64_t, std::vector<RE::TESNPC*>> s_pools;
+
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(race ? race->GetFormID() : 0u) << 8u) |
+                static_cast<std::uint64_t>(sex);
+            std::lock_guard lock(s_poolMutex);
+            if (const auto it = s_pools.find(key); it != s_pools.end()) {
+                return it->second;
+            }
+            auto built = BuildCachedProceduralDonorPool(race, sex);
+            auto [insIt, _] = s_pools.emplace(key, std::move(built));
+            return insIt->second;
+        }
+
+    }  // namespace
+
+    ProceduralDonorPair SelectProceduralDonorPairForRace(
+        const RE::TESRace* race,
+        Foundation::Sex sex,
+        Foundation::Seed64 seed,
+        const RE::TESNPC* excludeBaseNpc) {
+        ProceduralDonorPair out{};
+        if (!race || IsEffectiveChildRace(race)) {
+            return out;
+        }
+        const auto& pool = GetCachedProceduralDonorPool(race, sex);
+        if (pool.size() < 2u) {
+            return out;
+        }
+
+        const RE::TESNPC* excludeRoot =
+            excludeBaseNpc ? const_cast<RE::TESNPC*>(excludeBaseNpc)->GetRootFaceNPC() : nullptr;
+        auto isAllowedCandidate = [&](const RE::TESNPC* cand) noexcept {
+            return cand != nullptr && !cand->IsDeleted() &&
+                   cand != excludeBaseNpc && cand != excludeRoot;
+        };
+
+        std::size_t eligibleCount = 0u;
+        for (const RE::TESNPC* cand : pool) {
+            if (isAllowedCandidate(cand)) {
+                ++eligibleCount;
+            }
+        }
+        if (eligibleCount < 2u) {
+            return out;
+        }
+
+        std::uint64_t mixState =
+            ((seed.raw() != 0ull) ? seed.raw() : 0x9E3779B97F4A7C15ull) ^ 0x50524F43444F4E52ull;
+        const std::size_t n = pool.size();
+
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            RE::TESNPC* cand = pool[static_cast<std::size_t>(SplitMix64Step(mixState) % n)];
+            if (isAllowedCandidate(cand)) {
+                out.donorA = cand;
+                break;
+            }
+        }
+        if (!out.donorA) {
+            for (RE::TESNPC* cand : pool) {
+                if (isAllowedCandidate(cand)) {
+                    out.donorA = cand;
+                    break;
+                }
+            }
+        }
+        if (!out.donorA) {
+            return {};
+        }
+
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            RE::TESNPC* cand = pool[static_cast<std::size_t>(SplitMix64Step(mixState) % n)];
+            if (cand != out.donorA && isAllowedCandidate(cand)) {
+                out.donorB = cand;
+                break;
+            }
+        }
+        if (!out.donorB) {
+            for (RE::TESNPC* cand : pool) {
+                if (cand != out.donorA && isAllowedCandidate(cand)) {
+                    out.donorB = cand;
+                    break;
+                }
+            }
+        }
+        if (!out.donorB) {
+            return {};
+        }
+        return out;
+    }
+
     std::optional<State::DynamicNpcSpec> BuildZeroDonorSpec(
         std::string slotKey,
         std::string displayName,
@@ -911,7 +1195,8 @@ namespace MORWHA::Engine {
         Foundation::Sex sex,
         Foundation::Seed64 seed,
         const SynthesisSettings& settings,
-        Foundation::AgeBracket requestedAgeBracket) {
+        Foundation::AgeBracket requestedAgeBracket,
+        const RE::TESNPC* excludeBaseNpc) {
         if (slotKey.empty() || !race) {
             MORWHA_LOG_ERROR("BuildZeroDonorSpec: Invalid empty slotKey or null race");
             return std::nullopt;
@@ -953,8 +1238,59 @@ namespace MORWHA::Engine {
         }
         zeroNoise[18] = 0.0f;
 
-        const auto synthesizedMorphs = Core::SynthesizeZeroDonorMorphs(
+        auto synthesizedMorphs = Core::SynthesizeZeroDonorMorphs(
             sex, anchorCtx.anchorMorphs, zeroNoise, isJuvenile, juvenileRigKind);
+        bool solved3dProceduralDonors = false;
+        if (!isJuvenile && hasDynamicChildTri) {
+            const auto donorPair = SelectProceduralDonorPairForRace(race, sex, seed, excludeBaseNpc);
+            if (donorPair.donorA && donorPair.donorB) {
+                const auto extA = ExtractDonorPhenotypeFromBase(donorPair.donorA);
+                const auto extB = ExtractDonorPhenotypeFromBase(donorPair.donorB);
+                const auto* geomA =
+                    (extA && extA->geometryBundle.has3dGeometry) ? &extA->geometryBundle : nullptr;
+                const auto* geomB =
+                    (extB && extB->geometryBundle.has3dGeometry) ? &extB->geometryBundle : nullptr;
+                if (geomA || geomB) {
+                    std::mt19937_64 proj3dRng(rngSeed ^ 0x33445A45524F444Eull);
+                    std::array<float, static_cast<std::size_t>(Foundation::FaceCluster::kCount)> domA{};
+                    constexpr std::array<float, 3> kDominanceChoices{ 0.20f, 0.50f, 0.80f };
+                    std::uniform_int_distribution<std::size_t> domDist(0u, kDominanceChoices.size() - 1u);
+                    for (float& w : domA) {
+                        w = kDominanceChoices[domDist(proj3dRng)];
+                    }
+                    const auto morphNoise3d = Detail::SampleContinuousMorphNoise(proj3dRng);
+                    const auto synth3d =
+                        TriProjectorCache::GetSingleton().SynthesizeTargetMorphsFromDonors3d(
+                            race,
+                            sex,
+                            chosenTopology,
+                            geomA,
+                            geomB,
+                            domA,
+                            anchorCtx.anchorMorphs,
+                            morphNoise3d,
+                            seed,
+                            /*isOneDonorRelative=*/false,
+                            /*allowCrossRaceMorphs=*/false,
+                            /*isJuvenileTarget=*/false);
+                    if (synth3d.succeeded) {
+                        synthesizedMorphs = synth3d.faceMorphs;
+                        Core::ApplyProceduralAdultMorphGuardrails(synthesizedMorphs, sex);
+                        solved3dProceduralDonors = true;
+                        MORWHA_LOG_INFO(
+                            "BuildZeroDonorSpec: Recombined 3D procedural donors {:08X} ('{}') x {:08X} ('{}') for '{}' (parts={},{},{})",
+                            donorPair.donorA->GetFormID(),
+                            donorPair.donorA->GetFullName() ? donorPair.donorA->GetFullName() : "",
+                            donorPair.donorB->GetFormID(),
+                            donorPair.donorB->GetFullName() ? donorPair.donorB->GetFullName() : "",
+                            displayName,
+                            synthesizedMorphs.parts[0],
+                            synthesizedMorphs.parts[2],
+                            synthesizedMorphs.parts[3]);
+                    }
+                }
+            }
+        }
         const auto skinColor = Detail::SampleRacialSkinColor(faceRelated, rng);
         const auto hairColor = Detail::SampleRacialHairColor(faceRelated, rng);
 
@@ -986,7 +1322,10 @@ namespace MORWHA::Engine {
             false,
             nullptr,
             nullptr,
-            requestedAgeBracket);
+            requestedAgeBracket,
+            /*preferOtherParentEyes=*/false,
+            /*preferOtherParentBrows=*/false,
+            /*preserveSolvedDiscreteParts=*/solved3dProceduralDonors);
     }
 
     std::optional<State::DynamicNpcSpec> BuildOneDonorRelativeSpec(

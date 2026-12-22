@@ -479,6 +479,10 @@ namespace MORWHA::Core {
         bool isJuvenileTarget = false,
         JuvenileHeadRigKind juvenileRigKind = JuvenileHeadRigKind::AdultDerived) noexcept;
 
+    void ApplyProceduralAdultMorphGuardrails(
+        Foundation::FaceMorphVector& ioFaceMorphs,
+        Foundation::Sex targetSex) noexcept;
+
     [[nodiscard]] RecombinedPhenotype RecombineOneDonor(
         const DonorPhenotype& donorA,
         Foundation::Sex targetSex,
@@ -674,6 +678,16 @@ namespace MORWHA::Core {
         bool isJuvenileTarget = false,
         std::optional<Foundation::Sex> optionalTargetSex = std::nullopt);
 
+    void SampleProceduralDiscretePresets(
+        const OpaqueRaceRig* rig,
+        Foundation::FaceMorphVector& ioFaceMorphs,
+        std::span<const std::int32_t> allowedNosePresets,
+        std::span<const std::int32_t> allowedEyesPresets,
+        std::span<const std::int32_t> allowedMouthPresets,
+        Foundation::Sex targetSex,
+        bool isJuvenileTarget,
+        Foundation::Seed64 seed) noexcept;
+
     [[nodiscard]] MeshProjectionOutput ProjectDonorMeshesToTargetMorphs(
         const MeshProjectionRequest& request);
 
@@ -684,6 +698,11 @@ namespace MORWHA::Core {
 
     [[nodiscard]] std::vector<float> BuildJuvenileMouthNeutralizationDeltas(
         const OpaqueRaceRig* targetRig);
+
+    [[nodiscard]] std::vector<float> BuildAdultFemaleMandibleContourDeltas(
+        const OpaqueTriAsset* headChargenTri,
+        Foundation::Seed64 seed,
+        float contourScale = 1.0f);
 
     // --- Eye Sampling & Pool Selection ---
     [[nodiscard]] EyeSample AnalyzeEyeMipmaps(

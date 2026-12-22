@@ -9,6 +9,7 @@
 #include "morwha/engine/DpfClient.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/FormRefResolver.h"
+#include "morwha/engine/GeneticSpecBuilder.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
 #include "morwha/engine/SkseSerializationCallbacks.h"
 #include "morwha/engine/TesNpcHydrator.h"
@@ -624,10 +625,21 @@ namespace MORWHA::App {
             if (wantChild) {
                 predictedTargetRace = Engine::ChildRaceCatalog::GetSingleton().ResolveSingleChildRace(
                     reqRace, targetSex, effectiveSeed, nullptr);
+                PopulateTargetAndDonorManifest(manifest, predictedTargetRace, targetSex, wantChild, nullptr, nullptr);
             } else {
                 predictedTargetRace = ResolveAdultTargetRaceLight(reqRace, targetSex);
+                const auto procPair = Engine::SelectProceduralDonorPairForRace(
+                    predictedTargetRace, targetSex, effectiveSeed, nullptr);
+                donorAInfo = InspectDonorLightweight(procPair.donorA);
+                donorBInfo = InspectDonorLightweight(procPair.donorB);
+                PopulateTargetAndDonorManifest(
+                    manifest,
+                    predictedTargetRace,
+                    targetSex,
+                    wantChild,
+                    donorAInfo.valid ? &donorAInfo : nullptr,
+                    donorBInfo.valid ? &donorBInfo : nullptr);
             }
-            PopulateTargetAndDonorManifest(manifest, predictedTargetRace, targetSex, wantChild, nullptr, nullptr);
         } else if (request.donorMode == Foundation::DonorMode::OneDonorRelative) {
             donorAInfo = InspectDonorLightweight(request.donorA);
             if (donorAInfo.valid) {

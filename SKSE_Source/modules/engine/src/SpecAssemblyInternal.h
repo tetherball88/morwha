@@ -94,6 +94,7 @@ namespace MORWHA::Engine::Detail {
         const ExtractedEngineDonor* optionalSecondaryDonor = nullptr,
         Foundation::AgeBracket requestedAgeBracket = Foundation::AgeBracket::Auto,
         bool preferOtherParentEyes = false,
-        bool preferOtherParentBrows = false);
+        bool preferOtherParentBrows = false,
+        bool preserveSolvedDiscreteParts = false);
 
 }  // namespace MORWHA::Engine::Detail

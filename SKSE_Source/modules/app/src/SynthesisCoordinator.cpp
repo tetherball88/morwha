@@ -19,6 +19,7 @@
 #include "morwha/engine/MortalHeritageKeywordService.h"
 #include "morwha/engine/Mortal3dSyncService.h"
 #include "morwha/engine/MortalSpawner.h"
+#include "morwha/engine/NpcVisualReskinService.h"
 #include "morwha/engine/PartialRerollApplier.h"
 #include "morwha/engine/SkseSerializationCallbacks.h"
 #include "morwha/engine/TesNpcHydrator.h"
@@ -374,6 +375,21 @@ namespace MORWHA::App {
                         }
                     }
                 }
+            } else if (spec.sex == Foundation::Sex::Female) {
+                const float modeScale =
+                    (spec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) ? 1.0f : 0.55f;
+                auto contourDeltas =
+                    Engine::TriProjectorCache::GetSingleton().ComputeSpecAdultFemaleContourDeltas(
+                        primaryRace, spec.sex, activeTopo, spec.seed, modeScale);
+                if (!contourDeltas.empty()) {
+                    if (deltas.empty()) {
+                        deltas = std::move(contourDeltas);
+                    } else if (deltas.size() == contourDeltas.size()) {
+                        for (std::size_t i = 0u; i < deltas.size(); ++i) {
+                            deltas[i] += contourDeltas[i];
+                        }
+                    }
+                }
             }
 
             if (deltas.empty()) {
@@ -399,6 +415,7 @@ namespace MORWHA::App {
         (void)ReloadSettingsFromIni();
         auto& dpf = Engine::DpfClient::GetSingleton();
         dpf.InitializeAtDataLoaded();
+        Engine::NpcVisualReskinService::GetSingleton().InstallHooksOnce();
         Engine::Mortal3dSyncService::GetSingleton().RegisterEventSink();
 
         const auto tHeadPartsStart = std::chrono::steady_clock::now();
@@ -575,6 +592,7 @@ namespace MORWHA::App {
     void SynthesisCoordinator::OnSessionRevert() noexcept {
         State::BumpSessionEpoch("SessionRevert");
         Engine::Mortal3dSyncService::GetSingleton().ClearPendingOnRevert();
+        Engine::NpcVisualReskinService::GetSingleton().ClearAllOnRevert();
         if (IsReady() && !registryCorrupt_.load(std::memory_order_acquire)) {
             (void)PurgeUncommittedSpecs();
         }
@@ -595,6 +613,7 @@ namespace MORWHA::App {
                 }
             }
         }
+        Engine::NpcVisualReskinService::GetSingleton().ReconcileAndQueueOnPostLoad();
         if (!links.empty()) {
             MORWHA_LOG_INFO(
                 "SynthesisCoordinator: PostLoad reconciled {} mortal link(s), queued {} 3D sync(s) ({} off-cell deferred)",
