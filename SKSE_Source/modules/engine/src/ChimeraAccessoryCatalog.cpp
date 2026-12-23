@@ -212,6 +212,18 @@ namespace MORWHA::Engine {
             return candidates[dist(rng)];
         }
 
+        template <typename FormT>
+        [[nodiscard]] bool IsRuntimeMemberLocked(
+            const std::unordered_map<const void*, std::uint32_t>& set,
+            const FormT* ptr) noexcept {
+            if (!ptr || set.empty()) {
+                return false;
+            }
+            const auto it = set.find(static_cast<const void*>(ptr));
+            return it != set.end() &&
+                   LookupLiveDynamicForm<FormT>(it->second) == ptr;
+        }
+
     }  // namespace
 
     ChimeraAccessoryCatalog& ChimeraAccessoryCatalog::GetSingleton() noexcept {
@@ -266,11 +278,123 @@ namespace MORWHA::Engine {
             }
         }
         AppendUniqueRaces(clone, humanoidRaces_);
+        AppendUniqueRaces(clone, ChildRaceCatalog::GetSingleton().GetAllChildRaces());
 
         const std::string edidOwned(editorId);
         clone->SetFormEditorID(edidOwned.c_str());
         clone->InitItem();
         return clone;
+    }
+
+    RE::BGSListForm* ChimeraAccessoryCatalog::EnsureHumanoidValidRacesListLocked() const {
+        if (auto* live = LookupLiveDynamicForm<RE::BGSListForm>(humanoidValidRacesListId_)) {
+            return live;
+        }
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        if (!dataHandler) {
+            return nullptr;
+        }
+        auto* validList = RE::IFormFactory::Create<RE::BGSListForm>();
+        if (!validList) {
+            return nullptr;
+        }
+        if (auto* baseList = dataHandler->LookupForm<RE::BGSListForm>(
+                kHeadPartsAllRacesMinusBeastFormId, "Skyrim.esm")) {
+            for (auto* form : baseList->forms) {
+                if (form) {
+                    validList->forms.push_back(form);
+                }
+            }
+        }
+        auto appendRaces = [&](const std::vector<RE::TESRace*>& races) {
+            for (auto* race : races) {
+                if (!race) {
+                    continue;
+                }
+                const bool present = std::ranges::any_of(
+                    validList->forms, [race](const RE::TESForm* existing) {
+                        return existing == race;
+                    });
+                if (!present) {
+                    validList->forms.push_back(race);
+                }
+            }
+        };
+        appendRaces(humanoidRaces_);
+        appendRaces(beastPlayableRaces_);
+        appendRaces(ChildRaceCatalog::GetSingleton().GetAllChildRaces());
+        validList->SetFormEditorID("MORWHA_ValidRaces_Humanoid");
+        validList->InitItem();
+        humanoidValidRacesListId_ = validList->GetFormID();
+        return validList;
+    }
+
+    RE::TESObjectARMA* ChimeraAccessoryCatalog::EnsureClonedTailArmaLocked(
+        State::BeastTailKind tailKind) const {
+        std::uint32_t* slotId = nullptr;
+        bool sourceReady = false;
+        std::uint32_t vanillaLocalId = 0u;
+        std::string_view edid;
+        if (tailKind == State::BeastTailKind::Khajiit) {
+            slotId = &clonedTailKhajiitId_;
+            sourceReady = tailKhajiitSourceReady_;
+            vanillaLocalId = kNakedTailKhajiitFormId;
+            edid = "MORWHA_ARMA_TailKhajiit";
+        } else if (tailKind == State::BeastTailKind::Argonian) {
+            slotId = &clonedTailArgonianId_;
+            sourceReady = tailArgonianSourceReady_;
+            vanillaLocalId = kNakedTailArgonianFormId;
+            edid = "MORWHA_ARMA_TailArgonian";
+        } else {
+            return nullptr;
+        }
+        if (!sourceReady) {
+            return nullptr;
+        }
+        if (auto* live = LookupLiveDynamicForm<RE::TESObjectARMA>(*slotId)) {
+            return live;
+        }
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        if (!dataHandler) {
+            return nullptr;
+        }
+        auto* vanillaTail =
+            dataHandler->LookupForm<RE::TESObjectARMA>(vanillaLocalId, "Skyrim.esm");
+        auto* cloned = CloneRuntimeArmaForHumanoids(vanillaTail, edid);
+        *slotId = cloned ? cloned->GetFormID() : 0u;
+        return cloned;
+    }
+
+    RE::BGSTextureSet* ChimeraAccessoryCatalog::EnsureSharpMouthTxstLocked() const {
+        if (!sharpMouthAssetsReady_) {
+            return nullptr;
+        }
+        if (auto* live = LookupLiveDynamicForm<RE::BGSTextureSet>(sharpMouthTxstId_)) {
+            return live;
+        }
+        auto* txst = BuildMouthTextureSetIfPresent("Sharp", "MORWHA_Txst_MouthSharp");
+        sharpMouthTxstId_ = txst ? txst->GetFormID() : 0u;
+        return txst;
+    }
+
+    void ChimeraAccessoryCatalog::ClearRuntimeFormsOnRevert() noexcept {
+        std::unique_lock lock(runtimeCacheMutex_);
+        humanoidValidRacesListId_ = 0u;
+        clonedTailKhajiitId_ = 0u;
+        clonedTailArgonianId_ = 0u;
+        sharpMouthTxstId_ = 0u;
+        runtimeMouthCache_.clear();
+        runtimeCatalogMouthCache_.clear();
+        runtimeMouthSet_.clear();
+        runtimePromotedHornCache_.clear();
+        runtimePromotedHornSet_.clear();
+        runtimeClonedEarSet_.clear();
+        runtimeRaceCompatHeadPartCache_.clear();
+        runtimeAccessoryHeadPartCloneSet_.clear();
+        runtimeChildEyeCache_.clear();
+        runtimeChildEyeSet_.clear();
+        runtimeSkinCache_.clear();
+        runtimeChimeraSkinSet_.clear();
     }
 
     bool ChimeraAccessoryCatalog::MatchesEntryFilter(
@@ -346,12 +470,12 @@ namespace MORWHA::Engine {
 
     void ChimeraAccessoryCatalog::InitializeAtDataLoaded() {
         humanoidRaces_.clear();
-        humanoidValidRacesList_ = nullptr;
+        beastPlayableRaces_.clear();
         canonicalHumanMouthSignatures_.clear();
         canonicalChildMouthModels_.clear();
-        clonedTailKhajiit_ = nullptr;
-        clonedTailArgonian_ = nullptr;
-        sharpMouthTxst_ = nullptr;
+        tailKhajiitSourceReady_ = false;
+        tailArgonianSourceReady_ = false;
+        sharpMouthAssetsReady_ = false;
 
         khajiitEarParts_.clear();
         argonianHornParts_.clear();
@@ -359,18 +483,26 @@ namespace MORWHA::Engine {
         argonianSkinHornAddons_.clear();
         approvedHeadParts_.clear();
         approvedSkinAddons_.clear();
-        runtimeMouthCache_.clear();
-        runtimeCatalogMouthCache_.clear();
-        runtimeMouthSet_.clear();
-        runtimePromotedHornCache_.clear();
-        runtimePromotedHornSet_.clear();
-        runtimeClonedEarSet_.clear();
-        runtimeRaceCompatHeadPartCache_.clear();
-        runtimeAccessoryHeadPartCloneSet_.clear();
-        runtimeChildEyeCache_.clear();
-        runtimeChildEyeSet_.clear();
-        runtimeSkinCache_.clear();
-        runtimeChimeraSkinSet_.clear();
+        {
+            std::unique_lock cacheLock(runtimeCacheMutex_);
+            humanoidValidRacesListId_ = 0u;
+            clonedTailKhajiitId_ = 0u;
+            clonedTailArgonianId_ = 0u;
+            sharpMouthTxstId_ = 0u;
+            runtimeSkinSerial_ = 0u;
+            runtimeMouthCache_.clear();
+            runtimeCatalogMouthCache_.clear();
+            runtimeMouthSet_.clear();
+            runtimePromotedHornCache_.clear();
+            runtimePromotedHornSet_.clear();
+            runtimeClonedEarSet_.clear();
+            runtimeRaceCompatHeadPartCache_.clear();
+            runtimeAccessoryHeadPartCloneSet_.clear();
+            runtimeChildEyeCache_.clear();
+            runtimeChildEyeSet_.clear();
+            runtimeSkinCache_.clear();
+            runtimeChimeraSkinSet_.clear();
+        }
         {
             std::lock_guard lock(accessorySyncMutex_);
             npcChimeraStates_.clear();
@@ -384,7 +516,6 @@ namespace MORWHA::Engine {
             return;
         }
 
-        std::vector<RE::TESRace*> beastPlayableRaces;
         for (auto* race : dataHandler->GetFormArray<RE::TESRace>()) {
             if (!race || IsEffectiveChildRace(race)) {
                 continue;
@@ -393,75 +524,29 @@ namespace MORWHA::Engine {
             if (grp == Core::RaceGroup::Humanoid) {
                 humanoidRaces_.push_back(race);
             } else if (grp == Core::RaceGroup::Khajiit || grp == Core::RaceGroup::Argonian) {
-                beastPlayableRaces.push_back(race);
+                beastPlayableRaces_.push_back(race);
             }
         }
 
-        if (auto* validList = RE::IFormFactory::Create<RE::BGSListForm>()) {
-            if (auto* baseList = dataHandler->LookupForm<RE::BGSListForm>(
-                    kHeadPartsAllRacesMinusBeastFormId, "Skyrim.esm")) {
-                for (auto* form : baseList->forms) {
-                    if (form) {
-                        validList->forms.push_back(form);
-                    }
-                }
-            }
-            for (auto* race : humanoidRaces_) {
-                if (!race) {
-                    continue;
-                }
-                const bool present = std::ranges::any_of(
-                    validList->forms, [race](const RE::TESForm* existing) {
-                        return existing == race;
-                    });
-                if (!present) {
-                    validList->forms.push_back(race);
-                }
-            }
-            for (auto* race : beastPlayableRaces) {
-                if (!race) {
-                    continue;
-                }
-                const bool present = std::ranges::any_of(
-                    validList->forms, [race](const RE::TESForm* existing) {
-                        return existing == race;
-                    });
-                if (!present) {
-                    validList->forms.push_back(race);
-                }
-            }
-            for (auto* childRace : ChildRaceCatalog::GetSingleton().GetAllChildRaces()) {
-                if (!childRace) {
-                    continue;
-                }
-                const bool present = std::ranges::any_of(
-                    validList->forms, [childRace](const RE::TESForm* existing) {
-                        return existing == childRace;
-                    });
-                if (!present) {
-                    validList->forms.push_back(childRace);
-                }
-            }
-            validList->SetFormEditorID("MORWHA_ValidRaces_Humanoid");
-            validList->InitItem();
-            humanoidValidRacesList_ = validList;
-        }
+        tailKhajiitSourceReady_ =
+            (dataHandler->LookupForm<RE::TESObjectARMA>(kNakedTailKhajiitFormId, "Skyrim.esm") !=
+             nullptr);
+        tailArgonianSourceReady_ =
+            (dataHandler->LookupForm<RE::TESObjectARMA>(kNakedTailArgonianFormId, "Skyrim.esm") !=
+             nullptr);
+        sharpMouthAssetsReady_ =
+            VfsAssetExists(BuildTextureVfsPath("Actors\\Character\\Mouth\\Sharp\\mouthhuman.dds"));
 
-        auto* vanillaKhajiitTail =
-            dataHandler->LookupForm<RE::TESObjectARMA>(kNakedTailKhajiitFormId, "Skyrim.esm");
-        auto* vanillaArgonianTail =
-            dataHandler->LookupForm<RE::TESObjectARMA>(kNakedTailArgonianFormId, "Skyrim.esm");
-        clonedTailKhajiit_ =
-            CloneRuntimeArmaForHumanoids(vanillaKhajiitTail, "MORWHA_ARMA_TailKhajiit");
-        clonedTailArgonian_ =
-            CloneRuntimeArmaForHumanoids(vanillaArgonianTail, "MORWHA_ARMA_TailArgonian");
+        bool clonedKhajiitOk = false;
+        bool clonedArgonianOk = false;
+        bool sharpMouthOk = false;
         {
-            const auto tailChildRaces = ChildRaceCatalog::GetSingleton().GetTailCapableChildRaces();
-            AppendUniqueRaces(clonedTailKhajiit_, tailChildRaces);
-            AppendUniqueRaces(clonedTailArgonian_, tailChildRaces);
+            std::unique_lock cacheLock(runtimeCacheMutex_);
+            (void)EnsureHumanoidValidRacesListLocked();
+            clonedKhajiitOk = (EnsureClonedTailArmaLocked(State::BeastTailKind::Khajiit) != nullptr);
+            clonedArgonianOk = (EnsureClonedTailArmaLocked(State::BeastTailKind::Argonian) != nullptr);
+            sharpMouthOk = (EnsureSharpMouthTxstLocked() != nullptr);
         }
-
-        sharpMouthTxst_ = BuildMouthTextureSetIfPresent("Sharp", "MORWHA_Txst_MouthSharp");
 
         if (auto* nordChildRace =
                 dataHandler->LookupForm<RE::TESRace>(kNordRaceChildFormId, "Skyrim.esm")) {
@@ -615,9 +700,9 @@ namespace MORWHA::Engine {
         MORWHA_LOG_INFO(
             "ChimeraAccessoryCatalog: Initialized (skee64={}, clonedTails=({}/{}), bnpSharp={}, manifests={}, failed={}, skippedPlugin={}, skippedNoSkee={}, skippedMesh={}, catEars={}, hornHeadParts={}, skinHorns={}, mouths={})",
             skee64Loaded_,
-            clonedTailKhajiit_ != nullptr,
-            clonedTailArgonian_ != nullptr,
-            sharpMouthTxst_ != nullptr,
+            clonedKhajiitOk,
+            clonedArgonianOk,
+            sharpMouthOk,
             manifests.size(),
             filesFailed,
             skippedMissingPlugin,
@@ -643,22 +728,22 @@ namespace MORWHA::Engine {
             khajiitCfg.enableEyes ||
             (khajiitCfg.enableHeadFeature && !khajiitEarParts_.empty()) ||
             khajiitCfg.enableTeeth ||
-            (khajiitCfg.enableTails && clonedTailKhajiit_ != nullptr);
+            (khajiitCfg.enableTails && tailKhajiitSourceReady_);
         const bool argonianAnyUsableFeature =
             argonianCfg.enableEyes ||
             (argonianCfg.enableHeadFeature && (!argonianHornParts_.empty() || !argonianSkinHornAddons_.empty())) ||
             argonianCfg.enableTeeth ||
-            (argonianCfg.enableTails && clonedTailArgonian_ != nullptr);
+            (argonianCfg.enableTails && tailArgonianSourceReady_);
 
         avail.tier2KhajiitAccessoriesReady =
             khajiitCfg.HasAnyEnabledFeature() &&
             khajiitAnyUsableFeature &&
-            (!khajiitCfg.enableTails || clonedTailKhajiit_ != nullptr) &&
+            (!khajiitCfg.enableTails || tailKhajiitSourceReady_) &&
             (!khajiitCfg.enableHeadFeature || !khajiitEarParts_.empty());
         avail.tier2ArgonianAccessoriesReady =
             argonianCfg.HasAnyEnabledFeature() &&
             argonianAnyUsableFeature &&
-            (!argonianCfg.enableTails || clonedTailArgonian_ != nullptr) &&
+            (!argonianCfg.enableTails || tailArgonianSourceReady_) &&
             (!argonianCfg.enableHeadFeature ||
              (!argonianHornParts_.empty() || !argonianSkinHornAddons_.empty()));
         avail.tier2HumanoidAccessoriesReady =
@@ -670,7 +755,7 @@ namespace MORWHA::Engine {
         State::BeastTeethKind teethKind) const noexcept {
         if (teethKind == State::BeastTeethKind::Sharp ||
             teethKind == State::BeastTeethKind::Fangs) {
-            return sharpMouthTxst_ != nullptr;
+            return sharpMouthAssetsReady_;
         }
         return false;
     }
@@ -846,15 +931,17 @@ namespace MORWHA::Engine {
         if (!part) {
             return false;
         }
-        return std::ranges::find(runtimeMouthSet_, part) != runtimeMouthSet_.end();
+        std::shared_lock lock(runtimeCacheMutex_);
+        return IsRuntimeMemberLocked(runtimeMouthSet_, part);
     }
 
     bool ChimeraAccessoryCatalog::IsRuntimePromotedHornPart(
         const RE::BGSHeadPart* part) const noexcept {
-        if (!part || runtimePromotedHornSet_.empty()) {
+        if (!part) {
             return false;
         }
-        return std::ranges::find(runtimePromotedHornSet_, part) != runtimePromotedHornSet_.end();
+        std::shared_lock lock(runtimeCacheMutex_);
+        return IsRuntimeMemberLocked(runtimePromotedHornSet_, part);
     }
 
     bool ChimeraAccessoryCatalog::IsCatalogedHornHeadPart(
@@ -865,39 +952,43 @@ namespace MORWHA::Engine {
         return std::ranges::find(argonianHornParts_, part) != argonianHornParts_.end();
     }
 
-    bool ChimeraAccessoryCatalog::IsCatalogedEarHeadPart(
+    bool ChimeraAccessoryCatalog::IsCatalogedEarHeadPartLocked(
         const RE::BGSHeadPart* part) const noexcept {
         if (!part) {
             return false;
         }
         return std::ranges::find(khajiitEarParts_, part) != khajiitEarParts_.end() ||
-               std::ranges::find(runtimeClonedEarSet_, part) != runtimeClonedEarSet_.end();
+               IsRuntimeMemberLocked(runtimeClonedEarSet_, part);
+    }
+
+    bool ChimeraAccessoryCatalog::IsCatalogedEarHeadPart(
+        const RE::BGSHeadPart* part) const noexcept {
+        if (!part) {
+            return false;
+        }
+        if (std::ranges::find(khajiitEarParts_, part) != khajiitEarParts_.end()) {
+            return true;
+        }
+        std::shared_lock lock(runtimeCacheMutex_);
+        return IsRuntimeMemberLocked(runtimeClonedEarSet_, part);
     }
 
     bool ChimeraAccessoryCatalog::IsRuntimeAccessoryHeadPartClone(
         const RE::BGSHeadPart* part) const noexcept {
-        if (!part || runtimeAccessoryHeadPartCloneSet_.empty()) {
+        if (!part) {
             return false;
         }
-        return std::ranges::find(runtimeAccessoryHeadPartCloneSet_, part) !=
-               runtimeAccessoryHeadPartCloneSet_.end();
+        std::shared_lock lock(runtimeCacheMutex_);
+        return IsRuntimeMemberLocked(runtimeAccessoryHeadPartCloneSet_, part);
     }
 
     bool ChimeraAccessoryCatalog::IsRuntimeChildEyePart(
         const RE::BGSHeadPart* part) const noexcept {
-        if (!part || runtimeChildEyeSet_.empty()) {
+        if (!part) {
             return false;
         }
-        return std::ranges::find(runtimeChildEyeSet_, part) != runtimeChildEyeSet_.end();
-    }
-
-    void ChimeraAccessoryCatalog::RegisterLiveTailCapableChildRace(RE::TESRace* childRace) {
-        if (!childRace || !IsEffectiveChildRace(childRace)) {
-            return;
-        }
-        const std::vector<RE::TESRace*> single{ childRace };
-        AppendUniqueRaces(clonedTailKhajiit_, single);
-        AppendUniqueRaces(clonedTailArgonian_, single);
+        std::shared_lock lock(runtimeCacheMutex_);
+        return IsRuntimeMemberLocked(runtimeChildEyeSet_, part);
     }
 
     namespace {
@@ -999,7 +1090,7 @@ namespace MORWHA::Engine {
 
     }  // namespace
 
-    RE::BGSHeadPart* ChimeraAccessoryCatalog::ResolveSanitizedChildEyePart(
+    RE::BGSHeadPart* ChimeraAccessoryCatalog::ResolveSanitizedChildEyePartLocked(
         RE::BGSHeadPart* childEyePart) {
         if (!childEyePart || !childEyePart->textureSet) {
             return childEyePart;
@@ -1009,11 +1100,14 @@ namespace MORWHA::Engine {
             static_cast<std::uint64_t>(childEyePart->GetFormID());
         if (const auto it = runtimeChildEyeCache_.find(cacheKey);
             it != runtimeChildEyeCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(it->second)) {
+                return live;
+            }
+            runtimeChildEyeCache_.erase(it);
         }
         std::string darkMaskRel;
         if (!ResolveDarkLashReplacementMask(childEyePart, childEyePart->textureSet, darkMaskRel)) {
-            runtimeChildEyeCache_.emplace(cacheKey, childEyePart);
+            runtimeChildEyeCache_.insert_or_assign(cacheKey, childEyePart->GetFormID());
             return childEyePart;
         }
         const std::string txEdid =
@@ -1026,6 +1120,7 @@ namespace MORWHA::Engine {
         if (!clone) {
             return childEyePart;
         }
+        auto* validList = EnsureHumanoidValidRacesListLocked();
         clone->formFlags = childEyePart->formFlags & ~RE::BGSHeadPart::RecordFlags::kNonPlayable;
         clone->SetFullName(childEyePart->GetFullName());
         CopyModelTextureSwap(*clone, *childEyePart);
@@ -1035,9 +1130,7 @@ namespace MORWHA::Engine {
         clone->type = childEyePart->type;
         clone->textureSet = cleanTxst;
         clone->color = childEyePart->color;
-        clone->validRaces = humanoidValidRacesList_
-            ? humanoidValidRacesList_
-            : childEyePart->validRaces;
+        clone->validRaces = validList ? validList : childEyePart->validRaces;
         for (std::size_t i = 0u; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
             clone->morphs[i] = childEyePart->morphs[i];
         }
@@ -1057,9 +1150,18 @@ namespace MORWHA::Engine {
             childEyePart->GetFormEditorID() ? childEyePart->GetFormEditorID() : "",
             darkMaskRel);
 
-        runtimeChildEyeCache_.emplace(cacheKey, clone);
-        runtimeChildEyeSet_.push_back(clone);
+        runtimeChildEyeCache_.insert_or_assign(cacheKey, clone->GetFormID());
+        runtimeChildEyeSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         return clone;
+    }
+
+    RE::BGSHeadPart* ChimeraAccessoryCatalog::ResolveSanitizedChildEyePart(
+        RE::BGSHeadPart* childEyePart) {
+        if (!childEyePart || !childEyePart->textureSet) {
+            return childEyePart;
+        }
+        std::unique_lock lock(runtimeCacheMutex_);
+        return ResolveSanitizedChildEyePartLocked(childEyePart);
     }
 
     RE::BGSHeadPart* ChimeraAccessoryCatalog::GetOrCreateChildEyeClone(
@@ -1072,12 +1174,16 @@ namespace MORWHA::Engine {
             return ResolveSanitizedChildEyePart(canonicalChildEye);
         }
 
+        std::unique_lock lock(runtimeCacheMutex_);
         const std::uint64_t cacheKey =
             (static_cast<std::uint64_t>(canonicalChildEye->GetFormID()) << 32u) |
             static_cast<std::uint64_t>(donorEyeSource->GetFormID());
         if (const auto it = runtimeChildEyeCache_.find(cacheKey);
             it != runtimeChildEyeCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(it->second)) {
+                return live;
+            }
+            runtimeChildEyeCache_.erase(it);
         }
 
         RE::BGSTextureSet* eyeTxst = donorEyeSource->textureSet;
@@ -1094,11 +1200,11 @@ namespace MORWHA::Engine {
                 }
             }
             if (diffuseRel.empty()) {
-                return ResolveSanitizedChildEyePart(canonicalChildEye);
+                return ResolveSanitizedChildEyePartLocked(canonicalChildEye);
             }
             eyeTxst = RE::IFormFactory::Create<RE::BGSTextureSet>();
             if (!eyeTxst) {
-                return ResolveSanitizedChildEyePart(canonicalChildEye);
+                return ResolveSanitizedChildEyePartLocked(canonicalChildEye);
             }
             eyeTxst->flags = RE::BGSTextureSet::Flag::kNone;
             if (canonicalChildEye->textureSet) {
@@ -1133,6 +1239,7 @@ namespace MORWHA::Engine {
         if (!clone) {
             return canonicalChildEye;
         }
+        auto* validList = EnsureHumanoidValidRacesListLocked();
         clone->formFlags = canonicalChildEye->formFlags & ~RE::BGSHeadPart::RecordFlags::kNonPlayable;
         clone->SetFullName(donorEyeSource->GetFullName());
         CopyModelTextureSwap(*clone, *canonicalChildEye);
@@ -1142,9 +1249,7 @@ namespace MORWHA::Engine {
         clone->type = canonicalChildEye->type;
         clone->textureSet = eyeTxst;
         clone->color = canonicalChildEye->color;
-        clone->validRaces = humanoidValidRacesList_
-            ? humanoidValidRacesList_
-            : canonicalChildEye->validRaces;
+        clone->validRaces = validList ? validList : canonicalChildEye->validRaces;
         for (std::size_t i = 0u; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
             clone->morphs[i] = canonicalChildEye->morphs[i];
         }
@@ -1161,15 +1266,15 @@ namespace MORWHA::Engine {
         clone->SetFormEditorID(edid.c_str());
         clone->InitItem();
 
-        runtimeChildEyeCache_.emplace(cacheKey, clone);
-        runtimeChildEyeSet_.push_back(clone);
+        runtimeChildEyeCache_.insert_or_assign(cacheKey, clone->GetFormID());
+        runtimeChildEyeSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         return clone;
     }
 
     RE::BGSHeadPart* ChimeraAccessoryCatalog::ResolveRaceCompatibleAccessoryHeadPart(
         RE::BGSHeadPart* part,
         const RE::TESRace* resolvedRace) {
-        if (!part || !resolvedRace || !humanoidValidRacesList_) {
+        if (!part || !resolvedRace) {
             return part;
         }
 
@@ -1195,12 +1300,21 @@ namespace MORWHA::Engine {
             return part;
         }
 
+        std::unique_lock lock(runtimeCacheMutex_);
+        auto* validList = EnsureHumanoidValidRacesListLocked();
+        if (!validList) {
+            return part;
+        }
+
         const RE::FormID srcId = part->GetFormID();
         const std::uint64_t cacheKey =
             (static_cast<std::uint64_t>(srcId) << 1u) | (isChild ? 1ull : 0ull);
         if (const auto it = runtimeRaceCompatHeadPartCache_.find(cacheKey);
             it != runtimeRaceCompatHeadPartCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(it->second)) {
+                return live;
+            }
+            runtimeRaceCompatHeadPartCache_.erase(it);
         }
 
         auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();
@@ -1215,7 +1329,7 @@ namespace MORWHA::Engine {
         clone->type = part->type;
         clone->textureSet = part->textureSet;
         clone->color = part->color;
-        clone->validRaces = humanoidValidRacesList_;
+        clone->validRaces = validList;
         if (!isChild || !isEarOrHornAccessory) {
             for (std::size_t i = 0; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
                 clone->morphs[i] = part->morphs[i];
@@ -1234,28 +1348,37 @@ namespace MORWHA::Engine {
         clone->InitItem();
 
         if (IsCatalogedHornHeadPart(part)) {
-            runtimePromotedHornSet_.push_back(clone);
+            runtimePromotedHornSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         }
-        if (IsCatalogedEarHeadPart(part)) {
-            runtimeClonedEarSet_.push_back(clone);
+        if (IsCatalogedEarHeadPartLocked(part)) {
+            runtimeClonedEarSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         }
-        runtimeRaceCompatHeadPartCache_.emplace(cacheKey, clone);
-        runtimeAccessoryHeadPartCloneSet_.push_back(clone);
+        runtimeRaceCompatHeadPartCache_.insert_or_assign(cacheKey, clone->GetFormID());
+        runtimeAccessoryHeadPartCloneSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         return clone;
     }
 
     RE::TESObjectARMA* ChimeraAccessoryCatalog::GetClonedTailArma(
         State::BeastTailKind tailKind) const noexcept {
-        if (tailKind == State::BeastTailKind::Khajiit) {
-            return clonedTailKhajiit_;
+        if (tailKind != State::BeastTailKind::Khajiit &&
+            tailKind != State::BeastTailKind::Argonian) {
+            return nullptr;
         }
-        if (tailKind == State::BeastTailKind::Argonian) {
-            return clonedTailArgonian_;
+        {
+            std::shared_lock rlock(runtimeCacheMutex_);
+            const std::uint32_t cachedId =
+                (tailKind == State::BeastTailKind::Khajiit)
+                    ? clonedTailKhajiitId_
+                    : clonedTailArgonianId_;
+            if (auto* live = LookupLiveDynamicForm<RE::TESObjectARMA>(cachedId)) {
+                return live;
+            }
         }
-        return nullptr;
+        std::unique_lock wlock(runtimeCacheMutex_);
+        return EnsureClonedTailArmaLocked(tailKind);
     }
 
-    RE::BGSHeadPart* ChimeraAccessoryCatalog::GetOrCreatePromotedHornHeadPart(
+    RE::BGSHeadPart* ChimeraAccessoryCatalog::GetOrCreatePromotedHornHeadPartLocked(
         RE::TESObjectARMA* srcArma,
         Foundation::Sex sex) {
         if (!skee64Loaded_ || !srcArma || !approvedSkinAddons_.contains(srcArma)) {
@@ -1272,7 +1395,10 @@ namespace MORWHA::Engine {
             (static_cast<std::uint64_t>(srcId) << 1u) | static_cast<std::uint64_t>(sexIdx);
         if (const auto it = runtimePromotedHornCache_.find(cacheKey);
             it != runtimePromotedHornCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(it->second)) {
+                return live;
+            }
+            runtimePromotedHornCache_.erase(it);
         }
 
         auto* hp = RE::IFormFactory::Create<RE::BGSHeadPart>();
@@ -1291,7 +1417,7 @@ namespace MORWHA::Engine {
         hp->type = static_cast<RE::BGSHeadPart::HeadPartType>(kRaceMenuHornHeadPartType);
         hp->textureSet = srcArma->skinTextures[sexIdx];
         hp->color = nullptr;
-        hp->validRaces = humanoidValidRacesList_;
+        hp->validRaces = EnsureHumanoidValidRacesListLocked();
 
         const std::string edid = std::format(
             "MORWHA_HornHP_{:08X}_{}",
@@ -1307,8 +1433,8 @@ namespace MORWHA::Engine {
             srcId,
             hp->GetModel() ? hp->GetModel() : "");
 
-        runtimePromotedHornCache_.emplace(cacheKey, hp);
-        runtimePromotedHornSet_.push_back(hp);
+        runtimePromotedHornCache_.insert_or_assign(cacheKey, hp->GetFormID());
+        runtimePromotedHornSet_[static_cast<const void*>(hp)] = hp->GetFormID();
         return hp;
     }
 
@@ -1324,7 +1450,8 @@ namespace MORWHA::Engine {
         }
 
         const std::uint8_t sBit = DomainSexBit(sex);
-        out.reserve(addonRefs.size());
+        std::vector<RE::TESObjectARMA*> validArmas;
+        validArmas.reserve(addonRefs.size());
         for (const auto& ref : addonRefs) {
             auto* srcArma = ResolvePluginForm<RE::TESObjectARMA>(ref);
             const auto addonIt =
@@ -1333,7 +1460,16 @@ namespace MORWHA::Engine {
                 (addonIt->second.sexMask & sBit) == 0u) {
                 continue;
             }
-            if (auto* hp = GetOrCreatePromotedHornHeadPart(srcArma, sex)) {
+            validArmas.push_back(srcArma);
+        }
+        if (validArmas.empty()) {
+            return out;
+        }
+
+        std::unique_lock lock(runtimeCacheMutex_);
+        out.reserve(validArmas.size());
+        for (auto* srcArma : validArmas) {
+            if (auto* hp = GetOrCreatePromotedHornHeadPartLocked(srcArma, sex)) {
                 if (std::ranges::find(out, hp) == out.end()) {
                     out.push_back(hp);
                 }
@@ -1352,10 +1488,14 @@ namespace MORWHA::Engine {
             return catalogMouth;
         }
 
+        std::unique_lock lock(runtimeCacheMutex_);
         const RE::FormID srcId = catalogMouth->GetFormID();
         if (const auto cacheIt = runtimeCatalogMouthCache_.find(srcId);
             cacheIt != runtimeCatalogMouthCache_.end()) {
-            return cacheIt->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(cacheIt->second)) {
+                return live;
+            }
+            runtimeCatalogMouthCache_.erase(cacheIt);
         }
 
         auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();
@@ -1383,8 +1523,8 @@ namespace MORWHA::Engine {
         clone->SetFormEditorID(edid.c_str());
         clone->InitItem();
 
-        runtimeCatalogMouthCache_.emplace(srcId, clone);
-        runtimeMouthSet_.push_back(clone);
+        runtimeCatalogMouthCache_.insert_or_assign(srcId, clone->GetFormID());
+        runtimeMouthSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         return clone;
     }
 
@@ -1394,20 +1534,24 @@ namespace MORWHA::Engine {
         if (!baseMouth || !IsHumanMouthPartCompatible(baseMouth)) {
             return nullptr;
         }
-        RE::BGSTextureSet* txst = nullptr;
-        std::string_view tag;
-        if (teethKind == State::BeastTeethKind::Sharp ||
-            teethKind == State::BeastTeethKind::Fangs) {
-            txst = sharpMouthTxst_;
-            tag = "Sharp";
-        }
-        if (!txst) {
+        if (teethKind != State::BeastTeethKind::Sharp &&
+            teethKind != State::BeastTeethKind::Fangs) {
             return nullptr;
         }
 
+        std::unique_lock lock(runtimeCacheMutex_);
+        RE::BGSTextureSet* txst = EnsureSharpMouthTxstLocked();
+        if (!txst) {
+            return nullptr;
+        }
+        constexpr std::string_view tag = "Sharp";
+
         const std::string key = std::format("{}_{:08X}", tag, baseMouth->GetFormID());
         if (const auto it = runtimeMouthCache_.find(key); it != runtimeMouthCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(it->second)) {
+                return live;
+            }
+            runtimeMouthCache_.erase(it);
         }
 
         auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();
@@ -1421,7 +1565,9 @@ namespace MORWHA::Engine {
         clone->type = baseMouth->type;
         clone->textureSet = txst;
         clone->color = baseMouth->color;
-        clone->validRaces = baseMouth->validRaces ? baseMouth->validRaces : humanoidValidRacesList_;
+        clone->validRaces = baseMouth->validRaces
+            ? baseMouth->validRaces
+            : EnsureHumanoidValidRacesListLocked();
         for (std::size_t i = 0; i < RE::BGSHeadPart::MorphIndices::kTotal; ++i) {
             clone->morphs[i] = baseMouth->morphs[i];
         }
@@ -1435,8 +1581,8 @@ namespace MORWHA::Engine {
         clone->SetFormEditorID(edid.c_str());
         clone->InitItem();
 
-        runtimeMouthCache_.emplace(key, clone);
-        runtimeMouthSet_.push_back(clone);
+        runtimeMouthCache_.insert_or_assign(key, clone->GetFormID());
+        runtimeMouthSet_[static_cast<const void*>(clone)] = clone->GetFormID();
         return clone;
     }
 
@@ -1450,12 +1596,8 @@ namespace MORWHA::Engine {
             return nullptr;
         }
 
-        RE::TESObjectARMA* tailArma = nullptr;
-        if (tailKind == State::BeastTailKind::Khajiit) {
-            tailArma = clonedTailKhajiit_;
-        } else if (tailKind == State::BeastTailKind::Argonian) {
-            tailArma = clonedTailArgonian_;
-        }
+        std::unique_lock lock(runtimeCacheMutex_);
+        RE::TESObjectARMA* tailArma = EnsureClonedTailArmaLocked(tailKind);
         if (!tailArma || !IsArmaValidForRaceSafe(tailArma, resolvedRace)) {
             return nullptr;
         }
@@ -1463,7 +1605,10 @@ namespace MORWHA::Engine {
         const std::string cacheKey =
             std::format("{:08X}+{:08X}", effectiveBaseSkin->GetFormID(), tailArma->GetFormID());
         if (const auto it = runtimeSkinCache_.find(cacheKey); it != runtimeSkinCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::TESObjectARMO>(it->second)) {
+                return live;
+            }
+            runtimeSkinCache_.erase(it);
         }
 
         auto* customSkin = RE::IFormFactory::Create<RE::TESObjectARMO>();
@@ -1514,7 +1659,7 @@ namespace MORWHA::Engine {
         customSkin->armorAddons.push_back(tailArma);
         customSkin->AddSlotToMask(tailArma->GetSlotMask().get());
 
-        const std::string edid = std::format("MORWHA_Skin_{}", runtimeSkinCache_.size() + 1u);
+        const std::string edid = std::format("MORWHA_Skin_{}", ++runtimeSkinSerial_);
         customSkin->SetFormEditorID(edid.c_str());
         customSkin->InitItem();
 
@@ -1527,8 +1672,8 @@ namespace MORWHA::Engine {
             tailArma->GetFormID(),
             tailModel ? tailModel : "");
 
-        runtimeSkinCache_.emplace(cacheKey, customSkin);
-        runtimeChimeraSkinSet_.push_back(customSkin);
+        runtimeSkinCache_.insert_or_assign(cacheKey, customSkin->GetFormID());
+        runtimeChimeraSkinSet_[static_cast<const void*>(customSkin)] = customSkin->GetFormID();
         return customSkin;
     }
 
@@ -1645,10 +1790,11 @@ namespace MORWHA::Engine {
 
     bool ChimeraAccessoryCatalog::IsRuntimeChimeraSkin(
         const RE::TESObjectARMO* skin) const noexcept {
-        if (!skin || runtimeChimeraSkinSet_.empty()) {
+        if (!skin) {
             return false;
         }
-        return std::ranges::find(runtimeChimeraSkinSet_, skin) != runtimeChimeraSkinSet_.end();
+        std::shared_lock lock(runtimeCacheMutex_);
+        return IsRuntimeMemberLocked(runtimeChimeraSkinSet_, skin);
     }
 
 }  // namespace MORWHA::Engine

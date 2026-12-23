@@ -43,6 +43,7 @@ namespace MORWHA::Engine {
 
         void InitializeAtDataLoaded(const SynthesisSettings& settings);
         void UpdateSettings(const SynthesisSettings& settings);
+        void ClearRuntimeFormsOnRevert() noexcept;
 
         [[nodiscard]] std::size_t GetDiscoveredStencilCount() const noexcept;
 
@@ -114,7 +115,15 @@ namespace MORWHA::Engine {
             std::string detailRel{};
         };
 
-        struct GeneratedArchetypeSet {
+        struct GeneratedArchetypeSetIds {
+            std::uint32_t faceTxstId{ 0 };
+            std::uint32_t bodyTxstId{ 0 };
+            std::uint32_t handsTxstId{ 0 };
+            std::uint32_t tailTxstId{ 0 };
+            bool expectsTailTxst{ false };
+        };
+
+        struct LiveArchetypeSet {
             RE::BGSTextureSet* faceTxst{ nullptr };
             RE::BGSTextureSet* bodyTxst{ nullptr };
             RE::BGSTextureSet* handsTxst{ nullptr };
@@ -164,13 +173,15 @@ namespace MORWHA::Engine {
             std::span<const Core::HybridCoatDescriptor* const> coats,
             PrewarmStats& ioStats);
 
-        [[nodiscard]] const GeneratedArchetypeSet* GetOrGenerateArchetypeTextureSets(
+        [[nodiscard]] bool GetOrGenerateArchetypeTextureSets(
             const Core::HybridCoatDescriptor& coat,
-            Foundation::Sex sex);
+            Foundation::Sex sex,
+            LiveArchetypeSet& outSet);
 
-        [[nodiscard]] const GeneratedArchetypeSet* GetOrGenerateChildArchetypeTextureSets(
+        [[nodiscard]] bool GetOrGenerateChildArchetypeTextureSets(
             const Core::HybridCoatDescriptor& coat,
-            Foundation::Sex sex);
+            Foundation::Sex sex,
+            LiveArchetypeSet& outSet);
 
         [[nodiscard]] RE::BGSTextureSet* CreateRuntimeSkinTextureSet(
             std::string_view editorId,
@@ -202,14 +213,14 @@ namespace MORWHA::Engine {
 
         std::unordered_map<std::string, GeneratedPartPaths> generatedSlotPaths_{};
         std::unordered_map<std::string, ChildGeneratedPartPaths> generatedChildSlotPaths_{};
-        std::unordered_map<std::string, GeneratedArchetypeSet> archetypeTxstCache_{};
-        std::unordered_map<std::string, RE::TESObjectARMA*> hybridArmaCache_{};
-        std::unordered_map<std::string, RE::TESObjectARMO*> hybridSkinArmorCache_{};
-        std::unordered_map<std::string, RE::BGSHeadPart*> hybridFacePartCache_{};
+        std::unordered_map<std::string, GeneratedArchetypeSetIds> archetypeTxstCache_{};
+        std::unordered_map<std::string, std::uint32_t> hybridArmaCache_{};
+        std::unordered_map<std::string, std::uint32_t> hybridSkinArmorCache_{};
+        std::unordered_map<std::string, std::uint32_t> hybridFacePartCache_{};
 
-        std::vector<const RE::TESObjectARMO*> runtimeHybridSkins_{};
-        std::vector<const RE::BGSHeadPart*> runtimeHybridFaceParts_{};
-        std::vector<const RE::BGSTextureSet*> runtimeHybridFaceTxsts_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeHybridSkins_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeHybridFaceParts_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeHybridFaceTxsts_{};
     };
 
 }  // namespace MORWHA::Engine

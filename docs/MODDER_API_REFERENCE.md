@@ -10,7 +10,7 @@ Every mortal spawned through M.O.R.W.H.A receives its own dedicated, persistent 
 
 ### Readiness & Threading Contract
 - **Initialization Gate**: All C++ and Papyrus APIs become active at `SKSE::MessagingInterface::kDataLoaded`. Always check `MORWHA_IsReady()` (C++) or `MORWHA.IsReady()` (Papyrus) before spawning, updating, or rerolling.
-- **Active Session & Main Thread**: `Spawn*`, `Update*`, and `Reroll*` mutate engine `TESNPC` / `Actor` state and call `PlaceObjectAtMe`. Invoke them during an active game session (loaded save or new game, not on `MainMenu`). From C++ SKSE plugins, dispatch world-spawning/mutation calls on Skyrim's main thread (`SKSE::GetTaskInterface()->AddTask(...)`) or inside native Papyrus/event callbacks.
+- **Active Session & Main Thread**: `Spawn*`, `Update*`, `Reroll*`, and `GrowUp*` mutate engine `TESNPC` / `Actor` state and call `PlaceObjectAtMe`. Invoke them strictly on Skyrim's main thread (`RE::Main::GetSingleton()->threadID == ::GetCurrentThreadId()`, e.g. via `SKSE::GetTaskInterface()->AddTask(...)` or non-tasklet native Papyrus/event callbacks) during an active game session (loaded save or new game, not on `MainMenu`). Mutating C ABI functions fail closed if called from a background worker thread.
 - **Donor Flexibility (`Actor` or `TESNPC`)**: `MORWHA_SpawnMortal` and `MORWHA.SpawnMortalJson` accept **either** a live `RE::Actor` FormID (Tier-1 live 3D extraction) **or** a base `RE::TESNPC` FormID (static `FaceGeom` `.nif` + `TESNPC` record extraction — useful when a parent is dead, unspawned, or stored only by base FormID).
 
 ### Persistence & Commit-on-Save Staging
@@ -43,13 +43,13 @@ Copy [`MORWHA_PublicAPI.h`](../SKSE_Source/modules/bridge_c_api/include/MORWHA_P
 #include <Windows.h>
 
 struct MorwhaApi {
-    decltype(&MORWHA_GetApiVersion)     GetApiVersion{ nullptr };
-    decltype(&MORWHA_IsReady)           IsReady{ nullptr };
-    decltype(&MORWHA_SpawnMortal)       SpawnMortal{ nullptr };
-    decltype(&MORWHA_UpdateMortal)      UpdateMortal{ nullptr };
-    decltype(&MORWHA_RerollMortal)      RerollMortal{ nullptr };
-    decltype(&MORWHA_GrowUpMortal)      GrowUpMortal{ nullptr };
-    decltype(&MORWHA_GetMortalHeritage) GetMortalHeritage{ nullptr };
+    decltype(&MORWHA_GetApiVersion)           GetApiVersion{ nullptr };
+    decltype(&MORWHA_IsReady)                 IsReady{ nullptr };
+    decltype(&MORWHA_SpawnMortal)             SpawnMortal{ nullptr };
+    decltype(&MORWHA_UpdateMortal)            UpdateMortal{ nullptr };
+    decltype(&MORWHA_RerollMortal)            RerollMortal{ nullptr };
+    decltype(&MORWHA_GrowUpMortal)            GrowUpMortal{ nullptr };
+    decltype(&MORWHA_GetMortalHeritage)       GetMortalHeritage{ nullptr };
 
     [[nodiscard]] bool Connect() noexcept {
         if (SpawnMortal) {
@@ -59,13 +59,13 @@ struct MorwhaApi {
         if (!mod) {
             return false;
         }
-        GetApiVersion     = reinterpret_cast<decltype(GetApiVersion)>(::GetProcAddress(mod, "MORWHA_GetApiVersion"));
-        IsReady           = reinterpret_cast<decltype(IsReady)>(::GetProcAddress(mod, "MORWHA_IsReady"));
-        SpawnMortal       = reinterpret_cast<decltype(SpawnMortal)>(::GetProcAddress(mod, "MORWHA_SpawnMortal"));
-        UpdateMortal      = reinterpret_cast<decltype(UpdateMortal)>(::GetProcAddress(mod, "MORWHA_UpdateMortal"));
-        RerollMortal      = reinterpret_cast<decltype(RerollMortal)>(::GetProcAddress(mod, "MORWHA_RerollMortal"));
-        GrowUpMortal      = reinterpret_cast<decltype(GrowUpMortal)>(::GetProcAddress(mod, "MORWHA_GrowUpMortal"));
-        GetMortalHeritage = reinterpret_cast<decltype(GetMortalHeritage)>(::GetProcAddress(mod, "MORWHA_GetMortalHeritage"));
+        GetApiVersion           = reinterpret_cast<decltype(GetApiVersion)>(::GetProcAddress(mod, "MORWHA_GetApiVersion"));
+        IsReady                 = reinterpret_cast<decltype(IsReady)>(::GetProcAddress(mod, "MORWHA_IsReady"));
+        SpawnMortal             = reinterpret_cast<decltype(SpawnMortal)>(::GetProcAddress(mod, "MORWHA_SpawnMortal"));
+        UpdateMortal            = reinterpret_cast<decltype(UpdateMortal)>(::GetProcAddress(mod, "MORWHA_UpdateMortal"));
+        RerollMortal            = reinterpret_cast<decltype(RerollMortal)>(::GetProcAddress(mod, "MORWHA_RerollMortal"));
+        GrowUpMortal            = reinterpret_cast<decltype(GrowUpMortal)>(::GetProcAddress(mod, "MORWHA_GrowUpMortal"));
+        GetMortalHeritage       = reinterpret_cast<decltype(GetMortalHeritage)>(::GetProcAddress(mod, "MORWHA_GetMortalHeritage"));
         return GetApiVersion && IsReady && GetApiVersion() == kMORWHA_ApiVersion && SpawnMortal != nullptr;
     }
 };

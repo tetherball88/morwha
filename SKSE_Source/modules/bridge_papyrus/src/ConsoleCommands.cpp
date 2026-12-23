@@ -288,7 +288,8 @@ namespace MORWHA::Bridge::Papyrus {
                 PrintConsoleLine("MORWHA: (no active MORWHA links in current save)");
                 return;
             }
-            PrintConsoleLine(std::format("MORWHA: {} active spawned mortal link(s):", links.size()));
+            PrintConsoleLine(
+                std::format("MORWHA: {} active spawned mortal link(s):", links.size()));
             for (std::size_t i = 0; i < links.size(); ++i) {
                 const auto& link = links[i];
                 auto* actor = RE::TESForm::LookupByID<RE::Actor>(link.actorRefId.raw());
@@ -950,7 +951,7 @@ namespace MORWHA::Bridge::Papyrus {
 
         cmd->functionName = "morwha_spawn";
         cmd->shortName = "mspawn";
-        cmd->helpString = "mspawn [rel|child|reroll|diag|gc|set|reload|female|male|status|list|help] [Args...]";
+        cmd->helpString = "mspawn [rel|child|reroll|grow|diag|gc|set|reload|female|male|status|list|help] [Args...]";
         cmd->referenceFunction = false;
         cmd->SetParameters(s_params);
         cmd->executeFunction = &ExecuteMorwhaConsoleCommand;

@@ -266,7 +266,7 @@ namespace MORWHA::App {
             if (!out.race || Engine::IsEffectiveChildRace(out.race)) {
                 return out;
             }
-            out.rootFaceNpc = out.baseNpc->GetRootFaceNPC();
+            out.rootFaceNpc = Engine::ResolveRootFaceNpcSafe(out.baseNpc);
             if (!out.rootFaceNpc) {
                 out.rootFaceNpc = out.baseNpc;
             }
@@ -884,7 +884,7 @@ namespace MORWHA::App {
                 }
             }
 
-            RE::TESNPC* rootChildNpc = childBaseNpc->GetRootFaceNPC();
+            RE::TESNPC* rootChildNpc = Engine::ResolveRootFaceNpcSafe(childBaseNpc);
             if (!rootChildNpc) {
                 rootChildNpc = childBaseNpc;
             }

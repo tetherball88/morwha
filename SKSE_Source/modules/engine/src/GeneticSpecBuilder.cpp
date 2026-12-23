@@ -1127,8 +1127,7 @@ namespace MORWHA::Engine {
             return out;
         }
 
-        const RE::TESNPC* excludeRoot =
-            excludeBaseNpc ? const_cast<RE::TESNPC*>(excludeBaseNpc)->GetRootFaceNPC() : nullptr;
+        const RE::TESNPC* excludeRoot = ResolveRootFaceNpcSafe(excludeBaseNpc);
         auto isAllowedCandidate = [&](const RE::TESNPC* cand) noexcept {
             return cand != nullptr && !cand->IsDeleted() &&
                    cand != excludeBaseNpc && cand != excludeRoot;

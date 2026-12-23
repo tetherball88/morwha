@@ -100,15 +100,19 @@ namespace MORWHA::Engine {
         std::unordered_map<RE::FormID, OwnedNpcSuballocations> g_ownedNpcSuballocs;
 
         std::mutex g_runtimeTailFixSkinMutex;
-        std::unordered_map<std::uint64_t, RE::TESObjectARMO*> g_runtimeTailFixSkinCache;
-        std::unordered_set<const RE::TESObjectARMO*> g_runtimeTailFixSkinSet;
+        std::unordered_map<std::uint64_t, RE::FormID> g_runtimeTailFixSkinCache;
+        std::unordered_map<const void*, RE::FormID> g_runtimeTailFixSkinSet;
 
         [[nodiscard]] bool IsRuntimeTailFixSkin(const RE::TESObjectARMO* skin) noexcept {
             if (!skin) {
                 return false;
             }
             std::lock_guard lock(g_runtimeTailFixSkinMutex);
-            return g_runtimeTailFixSkinSet.contains(skin);
+            const auto it = g_runtimeTailFixSkinSet.find(static_cast<const void*>(skin));
+            if (it == g_runtimeTailFixSkinSet.end()) {
+                return false;
+            }
+            return LookupLiveDynamicForm<RE::TESObjectARMO>(it->second) == skin;
         }
 
         [[nodiscard]] bool ArmaDirectlyListsRace(
@@ -171,7 +175,10 @@ namespace MORWHA::Engine {
                 std::lock_guard lock(g_runtimeTailFixSkinMutex);
                 if (const auto it = g_runtimeTailFixSkinCache.find(cacheKey);
                     it != g_runtimeTailFixSkinCache.end()) {
-                    return it->second;
+                    if (auto* live = LookupLiveDynamicForm<RE::TESObjectARMO>(it->second)) {
+                        return live;
+                    }
+                    g_runtimeTailFixSkinCache.erase(it);
                 }
             }
 
@@ -246,11 +253,9 @@ namespace MORWHA::Engine {
                 resolvedRace->GetFormID());
 
             std::lock_guard lock(g_runtimeTailFixSkinMutex);
-            auto [it, inserted] = g_runtimeTailFixSkinCache.emplace(cacheKey, fixedSkin);
-            if (inserted) {
-                g_runtimeTailFixSkinSet.insert(fixedSkin);
-            }
-            return it->second;
+            g_runtimeTailFixSkinCache[cacheKey] = fixedSkin->GetFormID();
+            g_runtimeTailFixSkinSet[static_cast<const void*>(fixedSkin)] = fixedSkin->GetFormID();
+            return fixedSkin;
         }
 
         void SyncNpcChildSafetyGuards(
@@ -377,6 +382,75 @@ namespace MORWHA::Engine {
         }
 
     }  // namespace
+
+    RE::TESNPC* ResolveRootFaceNpcSafe(RE::TESNPC* npc) noexcept {
+        if (!npc) {
+            return nullptr;
+        }
+        constexpr std::size_t kMaxTemplateDepth = 32u;
+        std::array<const RE::TESNPC*, kMaxTemplateDepth> visited{};
+        std::size_t count = 0u;
+        RE::TESNPC* cur = npc;
+        while (cur->faceNPC != nullptr && count < visited.size()) {
+            visited[count++] = cur;
+            RE::TESNPC* next = cur->faceNPC;
+            bool cycle = false;
+            for (std::size_t i = 0u; i < count; ++i) {
+                if (visited[i] == next) {
+                    cycle = true;
+                    break;
+                }
+            }
+            if (cycle) {
+                break;
+            }
+            cur = next;
+        }
+        return cur;
+    }
+
+    const RE::TESNPC* ResolveRootFaceNpcSafe(const RE::TESNPC* npc) noexcept {
+        return ResolveRootFaceNpcSafe(const_cast<RE::TESNPC*>(npc));
+    }
+
+    void ClearHydratorRuntimeCachesOnRevert() noexcept {
+        std::lock_guard lock(g_runtimeTailFixSkinMutex);
+        g_runtimeTailFixSkinCache.clear();
+        g_runtimeTailFixSkinSet.clear();
+    }
+
+    void ScrubDynamicPointersFromHydratedNpc(RE::TESNPC* targetNpc) noexcept {
+        if (!targetNpc) {
+            return;
+        }
+        // Overwrite without dereferencing potentially-freed 0xFFxxxxxx pointers after Revert.
+        targetNpc->skin = nullptr;
+        targetNpc->farSkin = nullptr;
+        targetNpc->faceNPC = nullptr;
+        if (targetNpc->headRelatedData != nullptr) {
+            targetNpc->headRelatedData->faceDetails = nullptr;
+        }
+        if (targetNpc->headParts != nullptr) {
+            RE::free(targetNpc->headParts);
+            targetNpc->headParts = nullptr;
+            targetNpc->numHeadParts = 0;
+        }
+        if (RE::TESRace* race = targetNpc->race) {
+            const RE::SEX reSex =
+                targetNpc->IsFemale() ? RE::SEXES::kFemale : RE::SEXES::kMale;
+            for (const auto reqType : {
+                     RE::BGSHeadPart::HeadPartType::kFace,
+                     RE::BGSHeadPart::HeadPartType::kMisc,
+                     RE::BGSHeadPart::HeadPartType::kEyes,
+                     RE::BGSHeadPart::HeadPartType::kHair,
+                     RE::BGSHeadPart::HeadPartType::kEyebrows }) {
+                if (auto* staticHp = race->GetHeadPartByType(reqType, reSex);
+                    staticHp != nullptr && !staticHp->IsDynamicForm()) {
+                    targetNpc->ChangeHeadPart(staticHp);
+                }
+            }
+        }
+    }
 
     bool IsArmaValidForRaceSafe(
         const RE::TESObjectARMA* arma,

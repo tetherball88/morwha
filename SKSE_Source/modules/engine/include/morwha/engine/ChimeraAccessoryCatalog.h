@@ -7,7 +7,9 @@
 #include "morwha/state/MorwhaIniConfig.h"
 #include "morwha/state/RegistryTypes.h"
 
+#include <cstddef>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -35,6 +37,7 @@ namespace MORWHA::Engine {
         static ChimeraAccessoryCatalog& GetSingleton() noexcept;
 
         void InitializeAtDataLoaded();
+        void ClearRuntimeFormsOnRevert() noexcept;
 
         [[nodiscard]] Core::TierAvailability GetTierAvailability() const noexcept;
         [[nodiscard]] Core::TierAvailability GetTierAvailability(
@@ -106,8 +109,6 @@ namespace MORWHA::Engine {
         [[nodiscard]] RE::BGSHeadPart* ResolveSanitizedChildEyePart(
             RE::BGSHeadPart* childEyePart);
 
-        void RegisterLiveTailCapableChildRace(RE::TESRace* childRace);
-
         [[nodiscard]] RE::BGSHeadPart* ResolveRaceCompatibleAccessoryHeadPart(
             RE::BGSHeadPart* part,
             const RE::TESRace* resolvedRace);
@@ -172,7 +173,20 @@ namespace MORWHA::Engine {
             RE::TESObjectARMA* arma,
             const std::vector<RE::TESRace*>& humanoidRaces);
 
-        [[nodiscard]] RE::BGSHeadPart* GetOrCreatePromotedHornHeadPart(
+        [[nodiscard]] RE::BGSListForm* EnsureHumanoidValidRacesListLocked() const;
+
+        [[nodiscard]] RE::TESObjectARMA* EnsureClonedTailArmaLocked(
+            State::BeastTailKind tailKind) const;
+
+        [[nodiscard]] RE::BGSTextureSet* EnsureSharpMouthTxstLocked() const;
+
+        [[nodiscard]] bool IsCatalogedEarHeadPartLocked(
+            const RE::BGSHeadPart* part) const noexcept;
+
+        [[nodiscard]] RE::BGSHeadPart* ResolveSanitizedChildEyePartLocked(
+            RE::BGSHeadPart* childEyePart);
+
+        [[nodiscard]] RE::BGSHeadPart* GetOrCreatePromotedHornHeadPartLocked(
             RE::TESObjectARMA* srcArma,
             Foundation::Sex sex);
 
@@ -186,7 +200,7 @@ namespace MORWHA::Engine {
             const RE::TESRace* race,
             Foundation::Sex sex) noexcept;
 
-        [[nodiscard]] RE::BGSTextureSet* BuildMouthTextureSetIfPresent(
+        [[nodiscard]] static RE::BGSTextureSet* BuildMouthTextureSetIfPresent(
             std::string_view folderName,
             std::string_view editorId);
 
@@ -199,16 +213,14 @@ namespace MORWHA::Engine {
 
         bool initialized_{ false };
         bool skee64Loaded_{ false };
+        bool tailKhajiitSourceReady_{ false };
+        bool tailArgonianSourceReady_{ false };
+        bool sharpMouthAssetsReady_{ false };
 
         std::vector<RE::TESRace*> humanoidRaces_{};
-        RE::BGSListForm* humanoidValidRacesList_{ nullptr };
+        std::vector<RE::TESRace*> beastPlayableRaces_{};
         std::vector<CanonicalMouthSignature> canonicalHumanMouthSignatures_{};
         std::vector<std::string> canonicalChildMouthModels_{};
-
-        RE::TESObjectARMA* clonedTailKhajiit_{ nullptr };
-        RE::TESObjectARMA* clonedTailArgonian_{ nullptr };
-
-        RE::BGSTextureSet* sharpMouthTxst_{ nullptr };
 
         std::vector<RE::BGSHeadPart*> khajiitEarParts_{};
         std::vector<RE::BGSHeadPart*> argonianHornParts_{};
@@ -218,18 +230,25 @@ namespace MORWHA::Engine {
         std::unordered_map<const RE::BGSHeadPart*, HeadPartEntry> approvedHeadParts_{};
         std::unordered_map<const RE::TESObjectARMA*, SkinAddonEntry> approvedSkinAddons_{};
 
-        std::unordered_map<std::string, RE::BGSHeadPart*> runtimeMouthCache_{};
-        std::unordered_map<RE::FormID, RE::BGSHeadPart*> runtimeCatalogMouthCache_{};
-        std::vector<const RE::BGSHeadPart*> runtimeMouthSet_{};
-        std::unordered_map<std::uint64_t, RE::BGSHeadPart*> runtimePromotedHornCache_{};
-        std::vector<const RE::BGSHeadPart*> runtimePromotedHornSet_{};
-        std::vector<const RE::BGSHeadPart*> runtimeClonedEarSet_{};
-        std::unordered_map<std::uint64_t, RE::BGSHeadPart*> runtimeRaceCompatHeadPartCache_{};
-        std::vector<const RE::BGSHeadPart*> runtimeAccessoryHeadPartCloneSet_{};
-        std::unordered_map<std::uint64_t, RE::BGSHeadPart*> runtimeChildEyeCache_{};
-        std::vector<const RE::BGSHeadPart*> runtimeChildEyeSet_{};
-        std::unordered_map<std::string, RE::TESObjectARMO*> runtimeSkinCache_{};
-        std::vector<const RE::TESObjectARMO*> runtimeChimeraSkinSet_{};
+        mutable std::shared_mutex runtimeCacheMutex_{};
+        mutable std::uint32_t humanoidValidRacesListId_{ 0u };
+        mutable std::uint32_t clonedTailKhajiitId_{ 0u };
+        mutable std::uint32_t clonedTailArgonianId_{ 0u };
+        mutable std::uint32_t sharpMouthTxstId_{ 0u };
+        std::size_t runtimeSkinSerial_{ 0u };
+
+        std::unordered_map<std::string, std::uint32_t> runtimeMouthCache_{};
+        std::unordered_map<std::uint32_t, std::uint32_t> runtimeCatalogMouthCache_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeMouthSet_{};
+        std::unordered_map<std::uint64_t, std::uint32_t> runtimePromotedHornCache_{};
+        std::unordered_map<const void*, std::uint32_t> runtimePromotedHornSet_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeClonedEarSet_{};
+        std::unordered_map<std::uint64_t, std::uint32_t> runtimeRaceCompatHeadPartCache_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeAccessoryHeadPartCloneSet_{};
+        std::unordered_map<std::uint64_t, std::uint32_t> runtimeChildEyeCache_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeChildEyeSet_{};
+        std::unordered_map<std::string, std::uint32_t> runtimeSkinCache_{};
+        std::unordered_map<const void*, std::uint32_t> runtimeChimeraSkinSet_{};
 
         mutable std::mutex accessorySyncMutex_{};
         std::unordered_map<RE::FormID, NpcChimeraState> npcChimeraStates_{};

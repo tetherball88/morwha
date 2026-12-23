@@ -5,6 +5,8 @@
 // Exported C functions for zero-link runtime resolution via GetProcAddress
 // from companion SKSE plugins (e.g., MARAS.dll).
 // Safe to call from SKSE::MessagingInterface::kDataLoaded onwards.
+// Mutating functions (SpawnMortal, UpdateMortal, RerollMortal, GrowUpMortal) MUST be called on
+// Skyrim's main thread (e.g., inside SKSE::TaskInterface::AddTask or non-tasklet native callbacks).
 
 #include <cstdint>
 

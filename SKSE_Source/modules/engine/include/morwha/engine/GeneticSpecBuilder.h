@@ -23,7 +23,7 @@ namespace MORWHA::Engine {
     };
 
     /// Deterministically selects two distinct eligible static same-race, same-sex TESNPC donors
-    /// for 3D procedural recombination (excluding excludeBaseNpc when reskinning an existing NPC).
+    /// for 3D procedural recombination (optionally excluding excludeBaseNpc).
     [[nodiscard]] ProceduralDonorPair SelectProceduralDonorPairForRace(
         const RE::TESRace* race,
         Foundation::Sex sex,

@@ -7,6 +7,7 @@
 
 #include "RE/B/BGSHeadPart.h"
 #include "RE/C/Color.h"
+#include "RE/T/TESForm.h"
 #include "RE/T/TESRace.h"
 
 #include <optional>
@@ -45,6 +46,22 @@ namespace MORWHA::Engine {
     /// overhauls that strip Flag::kChild (via canonical Skyrim.esm child FormIDs or juvenile
     /// stature + MaleChild/FemaleChild default voice).
     [[nodiscard]] bool IsEffectiveChildRace(const RE::TESRace* race) noexcept;
+
+    /// Validates that a cached dynamic runtime FormID still resolves to a live, non-deleted TESForm
+    /// of the expected type in TESForm::GetAllForms() (preventing 0xFFxxxxxx UAF across Revert/LoadGame).
+    template <typename FormT>
+    [[nodiscard]] inline FormT* LookupLiveDynamicForm(RE::FormID formId) noexcept {
+        if (formId == 0u) {
+            return nullptr;
+        }
+        auto* form = RE::TESForm::LookupByID<FormT>(formId);
+        return (form != nullptr && !form->IsDeleted()) ? form : nullptr;
+    }
+
+    /// Cycle-guarded replacement for CommonLibSSE's RE::TESNPC::GetRootFaceNPC(),
+    /// avoiding infinite loops on malformed ESPs with cyclic TESNPC::faceNPC template chains.
+    [[nodiscard]] RE::TESNPC* ResolveRootFaceNpcSafe(RE::TESNPC* npc) noexcept;
+    [[nodiscard]] const RE::TESNPC* ResolveRootFaceNpcSafe(const RE::TESNPC* npc) noexcept;
 
     /// Cycle-guarded replacement for CommonLibSSE's RE::TESObjectARMA::IsValidRace(),
     /// avoiding infinite loops on malformed ESPs with cyclic TESRace::armorParentRace chains.
@@ -131,5 +148,13 @@ namespace MORWHA::Engine {
         RE::TESNPC* baseNpc,
         const State::DynamicNpcSpec& spec,
         bool refreshOutfit = false);
+
+    /// Clears transient mid-session 0xFFxxxxxx runtime skin caches on session revert/reload.
+    void ClearHydratorRuntimeCachesOnRevert() noexcept;
+
+    /// Detaches any potentially transient 0xFFxxxxxx skin, faceDetails, and headParts pointers from
+    /// a DPF.esp TESNPC without dereferencing them (preventing loading-screen UAFs after Revert),
+    /// binding static race fallback headparts until PostLoadGame re-hydrates full runtime clones.
+    void ScrubDynamicPointersFromHydratedNpc(RE::TESNPC* targetNpc) noexcept;
 
 }  // namespace MORWHA::Engine

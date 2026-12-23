@@ -46,6 +46,7 @@ namespace MORWHA::App {
 
         void OnDataLoaded() noexcept;
         void OnSessionRevert() noexcept;
+        void OnNewGame() noexcept;
         void OnPostLoadGame() noexcept;
         void OnGameSaved(std::span<const State::SpawnedMortalLink> savedLinks) noexcept;
 
@@ -116,6 +117,8 @@ namespace MORWHA::App {
     private:
         SynthesisCoordinator() = default;
 
+        void RehydratePersistedSpecsAfterRevert() noexcept;
+
         [[nodiscard]] Foundation::Seed64 NextSeed() noexcept;
 
         [[nodiscard]] bool ReserveSlotKeyAndSeed(
@@ -133,6 +136,7 @@ namespace MORWHA::App {
 
         std::atomic<bool> ready_{ false };
         std::atomic<bool> registryCorrupt_{ false };
+        std::atomic<bool> needsPostRevertRehydration_{ false };
         mutable std::mutex registryMutex_{};
         mutable std::mutex settingsMutex_{};
         Engine::SynthesisSettings settings_{};

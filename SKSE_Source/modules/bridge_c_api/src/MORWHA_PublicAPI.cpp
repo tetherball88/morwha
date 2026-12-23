@@ -1,11 +1,13 @@
 #include "MORWHA_PublicAPI.h"
 
 #include "morwha/app/SynthesisCoordinator.h"
+#include "morwha/engine/EngineLogging.h"
 
 #include <RE/B/BGSOutfit.h>
 #include <RE/B/BGSPerk.h>
 #include <RE/B/BGSTextureSet.h>
 #include <RE/B/BGSVoiceType.h>
+#include <RE/M/Main.h>
 #include <RE/S/SpellItem.h>
 #include <RE/T/TESClass.h>
 #include <RE/T/TESCombatStyle.h>
@@ -13,6 +15,7 @@
 #include <RE/T/TESForm.h>
 #include <RE/T/TESNPC.h>
 #include <RE/T/TESRace.h>
+#include <Windows.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -20,6 +23,19 @@
 #include <string_view>
 
 namespace {
+
+    [[nodiscard]] bool EnsureCalledOnGameMainThread(std::string_view apiName) noexcept {
+        const auto* main = RE::Main::GetSingleton();
+        if (!main || main->threadID != ::GetCurrentThreadId()) {
+            MORWHA_LOG_ERROR(
+                "{}: Rejected off-main-thread call (callerThread={}, mainThread={}); dispatch via SKSE::TaskInterface::AddTask",
+                apiName,
+                ::GetCurrentThreadId(),
+                main ? main->threadID : 0u);
+            return false;
+        }
+        return true;
+    }
 
     template <typename StructT>
     [[nodiscard]] bool CopyValidatedStruct(
@@ -193,23 +209,40 @@ bool MORWHA_IsReady() {
 }
 
 bool MORWHA_SpawnMortal(const MORWHA_SpawnParams* params, MORWHA_SpawnResult* outResult) {
+    if (!EnsureCalledOnGameMainThread("MORWHA_SpawnMortal")) {
+        return false;
+    }
     MORWHA_SpawnParams local{};
     if (!CopyValidatedStruct(params, local) || local.anchorRefFormId == 0u) {
         return false;
     }
 
     auto* anchor = RE::TESForm::LookupByID<RE::Actor>(local.anchorRefFormId);
-    if (!anchor) {
+    if (!anchor || anchor->IsDeleted()) {
         return false;
     }
 
     MORWHA::App::MortalSpawnRequest req{};
     req.anchor = anchor;
     req.donorMode = ToInternalDonorMode(local.donorMode);
-    req.donorA = (local.donorAFormId != 0u) ? RE::TESForm::LookupByID(local.donorAFormId) : nullptr;
-    req.donorB = (local.donorBFormId != 0u) ? RE::TESForm::LookupByID(local.donorBFormId) : nullptr;
-    req.raceOverride =
-        (local.raceFormId != 0u) ? RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId) : nullptr;
+    if (local.donorAFormId != 0u) {
+        req.donorA = RE::TESForm::LookupByID(local.donorAFormId);
+        if (!req.donorA || req.donorA->IsDeleted()) {
+            return false;
+        }
+    }
+    if (local.donorBFormId != 0u) {
+        req.donorB = RE::TESForm::LookupByID(local.donorBFormId);
+        if (!req.donorB || req.donorB->IsDeleted()) {
+            return false;
+        }
+    }
+    if (local.raceFormId != 0u) {
+        req.raceOverride = RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId);
+        if (!req.raceOverride || req.raceOverride->IsDeleted()) {
+            return false;
+        }
+    }
     req.sexInt = static_cast<std::int32_t>(local.targetSex);
     req.ageBracket = ToInternalAgeBracket(local.ageBracket);
     req.forcePersist = (local.forcePersist != 0u);
@@ -247,13 +280,16 @@ bool MORWHA_SpawnMortal(const MORWHA_SpawnParams* params, MORWHA_SpawnResult* ou
 }
 
 bool MORWHA_UpdateMortal(const MORWHA_UpdateParams* params) {
+    if (!EnsureCalledOnGameMainThread("MORWHA_UpdateMortal")) {
+        return false;
+    }
     MORWHA_UpdateParams local{};
     if (!CopyValidatedStruct(params, local) || local.targetActorFormId == 0u) {
         return false;
     }
 
     auto* targetActor = RE::TESForm::LookupByID<RE::Actor>(local.targetActorFormId);
-    if (!targetActor) {
+    if (!targetActor || targetActor->IsDeleted()) {
         return false;
     }
 
@@ -275,18 +311,25 @@ bool MORWHA_UpdateMortal(const MORWHA_UpdateParams* params) {
 }
 
 bool MORWHA_RerollMortal(const MORWHA_RerollParams* params) {
+    if (!EnsureCalledOnGameMainThread("MORWHA_RerollMortal")) {
+        return false;
+    }
     MORWHA_RerollParams local{};
     if (!CopyValidatedStruct(params, local) || local.targetActorFormId == 0u) {
         return false;
     }
     auto* targetActor = RE::TESForm::LookupByID<RE::Actor>(local.targetActorFormId);
-    if (!targetActor) {
+    if (!targetActor || targetActor->IsDeleted()) {
         return false;
     }
 
     MORWHA::App::MortalRerollRequest req{};
-    req.raceOverride =
-        (local.raceFormId != 0u) ? RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId) : nullptr;
+    if (local.raceFormId != 0u) {
+        req.raceOverride = RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId);
+        if (!req.raceOverride || req.raceOverride->IsDeleted()) {
+            return false;
+        }
+    }
     req.rerollRaceFromDonors = (local.rerollRaceFromDonors != 0u);
     req.sexOverride = static_cast<std::int32_t>(local.sexOverride);
     req.ageBracketOverride = ToInternalAgeBracket(local.ageBracketOverride);
@@ -301,6 +344,9 @@ bool MORWHA_RerollMortal(const MORWHA_RerollParams* params) {
 bool MORWHA_GrowUpMortal(
     const MORWHA_GrowUpParams* params,
     MORWHA_SpawnResult* outResult) {
+    if (!EnsureCalledOnGameMainThread("MORWHA_GrowUpMortal")) {
+        return false;
+    }
     MORWHA_GrowUpParams local{};
     if (!CopyValidatedStruct(params, local) || local.childFormId == 0u) {
         return false;
@@ -315,16 +361,28 @@ bool MORWHA_GrowUpMortal(
     req.childForm = childForm;
     if (local.anchorRefFormId != 0u) {
         req.anchor = RE::TESForm::LookupByID<RE::Actor>(local.anchorRefFormId);
-        if (!req.anchor) {
+        if (!req.anchor || req.anchor->IsDeleted()) {
             return false;
         }
     }
-    req.parentA =
-        (local.parentAFormId != 0u) ? RE::TESForm::LookupByID(local.parentAFormId) : nullptr;
-    req.parentB =
-        (local.parentBFormId != 0u) ? RE::TESForm::LookupByID(local.parentBFormId) : nullptr;
-    req.raceOverride =
-        (local.raceFormId != 0u) ? RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId) : nullptr;
+    if (local.parentAFormId != 0u) {
+        req.parentA = RE::TESForm::LookupByID(local.parentAFormId);
+        if (!req.parentA || req.parentA->IsDeleted()) {
+            return false;
+        }
+    }
+    if (local.parentBFormId != 0u) {
+        req.parentB = RE::TESForm::LookupByID(local.parentBFormId);
+        if (!req.parentB || req.parentB->IsDeleted()) {
+            return false;
+        }
+    }
+    if (local.raceFormId != 0u) {
+        req.raceOverride = RE::TESForm::LookupByID<RE::TESRace>(local.raceFormId);
+        if (!req.raceOverride || req.raceOverride->IsDeleted()) {
+            return false;
+        }
+    }
     req.ageBracket = ToInternalAgeBracket(local.ageBracket);
     req.replaceChild = (local.replaceChild != 0u);
     req.forcePersist = (local.forcePersist != 0u);

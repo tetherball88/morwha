@@ -102,6 +102,10 @@ namespace MORWHA::App {
                     ++releasedCount;
                 }
             }
+            const std::unordered_set<std::string> prunedLookup(prunedKeys.begin(), prunedKeys.end());
+            std::erase_if(hydratedNpcToSlotKey_, [&](const auto& kv) {
+                return prunedLookup.contains(kv.second);
+            });
         }
 
         const std::unordered_set<std::string> prunedSet(prunedKeys.begin(), prunedKeys.end());
@@ -208,6 +212,11 @@ namespace MORWHA::App {
                 plan.prunedUncommittedKeys.begin(), plan.prunedUncommittedKeys.end());
             unregisteredSyncKeys.insert(
                 plan.prunedCommittedKeys.begin(), plan.prunedCommittedKeys.end());
+            if (!unregisteredSyncKeys.empty()) {
+                std::erase_if(hydratedNpcToSlotKey_, [&](const auto& kv) {
+                    return unregisteredSyncKeys.contains(kv.second);
+                });
+            }
             report.ok = report.error.empty();
         }
 

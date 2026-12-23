@@ -1,6 +1,7 @@
 #include "morwha/engine/LiveActorMeshExtractor.h"
 
 #include "morwha/engine/HeadPartPoolIndexer.h"
+#include "morwha/engine/TesNpcHydrator.h"
 
 #include "RE/B/BSLightingShaderMaterialBase.h"
 #include "RE/B/BSLightingShaderMaterialHairTint.h"
@@ -439,7 +440,7 @@ namespace MORWHA::Engine {
 
         std::string_view preferredFaceEdid{};
         if (auto* baseNpc = actor->GetActorBase()) {
-            RE::TESNPC* faceSource = baseNpc->GetRootFaceNPC();
+            RE::TESNPC* faceSource = ResolveRootFaceNpcSafe(baseNpc);
             if (!faceSource) {
                 faceSource = baseNpc;
             }

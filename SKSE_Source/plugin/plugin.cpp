@@ -53,8 +53,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse) {
                         break;
 
                     case SKSE::MessagingInterface::kPreLoadGame:
-                    case SKSE::MessagingInterface::kNewGame:
                         coordinator.OnSessionRevert();
+                        break;
+
+                    case SKSE::MessagingInterface::kNewGame:
+                        coordinator.OnNewGame();
                         break;
 
                     case SKSE::MessagingInterface::kPostLoadGame:

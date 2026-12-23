@@ -369,7 +369,7 @@ namespace MORWHA::Engine {
                 return std::nullopt;
             }
 
-            RE::TESNPC* rootFaceNpc = baseNpc->GetRootFaceNPC();
+            RE::TESNPC* rootFaceNpc = ResolveRootFaceNpcSafe(baseNpc);
             if (!rootFaceNpc) {
                 rootFaceNpc = baseNpc;
             }
@@ -612,7 +612,7 @@ namespace MORWHA::Engine {
                 return std::nullopt;
             }
 
-            RE::TESNPC* rootFaceNpc = baseNpc->GetRootFaceNPC();
+            RE::TESNPC* rootFaceNpc = ResolveRootFaceNpcSafe(baseNpc);
             if (!rootFaceNpc) {
                 rootFaceNpc = baseNpc;
             }

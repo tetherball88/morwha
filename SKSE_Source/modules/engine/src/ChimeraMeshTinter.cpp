@@ -490,34 +490,43 @@ namespace MORWHA::Engine {
         }
 
         auto& catalog = ChimeraAccessoryCatalog::GetSingleton();
+        const RE::TESNPC* effectiveNpc = actor->GetActorBase();
         std::size_t tailGeomTinted = 0u;
         std::size_t hornGeomTinted = 0u;
         std::size_t earGeomTinted = 0u;
 
         if (tailColor.has_value()) {
-            RE::NiAVObject* tailNode = nullptr;
-            if (const auto& biped = actor->GetCurrentBiped()) {
-                tailNode = biped->objects[RE::BIPED_OBJECTS::kTail].partClone.get();
+            RE::NiPointer<RE::NiAVObject> tailNode{};
+            if (const auto biped = actor->GetCurrentBiped()) {
+                tailNode = biped->objects[RE::BIPED_OBJECTS::kTail].partClone;
             }
             if (tailNode) {
                 tailGeomTinted += TintSubtreeGeometries(
-                    tailNode, *tailColor, /*compensatePrecoloredDiffuse=*/true);
-            } else if (auto* baseNpc = actor->GetActorBase();
-                       baseNpc != nullptr && baseNpc->skin != nullptr) {
-                for (const auto kind : { State::BeastTailKind::Khajiit, State::BeastTailKind::Argonian }) {
-                    if (auto* tailArma = catalog.GetClonedTailArma(kind)) {
-                        if (std::ranges::find(baseNpc->skin->armorAddons, tailArma) !=
-                            baseNpc->skin->armorAddons.end()) {
-                            actor->VisitArmorAddon(
-                                baseNpc->skin,
-                                tailArma,
-                                [&](bool firstPerson, RE::NiAVObject& obj) {
-                                    if (!firstPerson) {
-                                        tailGeomTinted += TintSubtreeGeometries(
-                                            &obj, *tailColor, /*compensatePrecoloredDiffuse=*/true);
-                                    }
-                                });
-                            break;
+                    tailNode.get(), *tailColor, /*compensatePrecoloredDiffuse=*/true);
+            } else {
+                RE::TESObjectARMO* skinToInspect =
+                    (effectiveNpc && effectiveNpc->skin)
+                        ? effectiveNpc->skin
+                        : (actor->GetActorBase() ? actor->GetActorBase()->skin : nullptr);
+                if (skinToInspect != nullptr) {
+                    for (const auto kind :
+                         { State::BeastTailKind::Khajiit, State::BeastTailKind::Argonian }) {
+                        if (auto* tailArma = catalog.GetClonedTailArma(kind)) {
+                            if (std::ranges::find(skinToInspect->armorAddons, tailArma) !=
+                                skinToInspect->armorAddons.end()) {
+                                actor->VisitArmorAddon(
+                                    skinToInspect,
+                                    tailArma,
+                                    [&](bool firstPerson, RE::NiAVObject& obj) {
+                                        if (!firstPerson) {
+                                            tailGeomTinted += TintSubtreeGeometries(
+                                                &obj,
+                                                *tailColor,
+                                                /*compensatePrecoloredDiffuse=*/true);
+                                        }
+                                    });
+                                break;
+                            }
                         }
                     }
                 }
@@ -526,10 +535,10 @@ namespace MORWHA::Engine {
 
         std::string matchedHornEditorId;
         if (hornColor.has_value() && faceNode != nullptr) {
-            if (const auto* baseNpc = actor->GetActorBase();
-                baseNpc != nullptr && baseNpc->headParts != nullptr && baseNpc->numHeadParts > 0) {
-                for (std::int8_t i = 0; i < baseNpc->numHeadParts; ++i) {
-                    const RE::BGSHeadPart* hp = baseNpc->headParts[i];
+            if (effectiveNpc != nullptr && effectiveNpc->headParts != nullptr &&
+                effectiveNpc->numHeadParts > 0) {
+                for (std::int8_t i = 0; i < effectiveNpc->numHeadParts; ++i) {
+                    const RE::BGSHeadPart* hp = effectiveNpc->headParts[i];
                     if (!hp) {
                         continue;
                     }
@@ -561,10 +570,10 @@ namespace MORWHA::Engine {
         }
 
         if (earColor.has_value() && faceNode != nullptr) {
-            if (const auto* baseNpc = actor->GetActorBase();
-                baseNpc != nullptr && baseNpc->headParts != nullptr && baseNpc->numHeadParts > 0) {
-                for (std::int8_t i = 0; i < baseNpc->numHeadParts; ++i) {
-                    const RE::BGSHeadPart* hp = baseNpc->headParts[i];
+            if (effectiveNpc != nullptr && effectiveNpc->headParts != nullptr &&
+                effectiveNpc->numHeadParts > 0) {
+                for (std::int8_t i = 0; i < effectiveNpc->numHeadParts; ++i) {
+                    const RE::BGSHeadPart* hp = effectiveNpc->headParts[i];
                     if (!hp || !catalog.IsCatalogedEarHeadPart(hp)) {
                         continue;
                     }

@@ -692,6 +692,9 @@ namespace MORWHA::Engine {
             hybridArmaCache_.clear();
             hybridSkinArmorCache_.clear();
             hybridFacePartCache_.clear();
+            runtimeHybridSkins_.clear();
+            runtimeHybridFaceParts_.clear();
+            runtimeHybridFaceTxsts_.clear();
         }
         if (enabled_ && (modeChanged || newlyEnabled)) {
             const auto t0 = std::chrono::steady_clock::now();
@@ -707,6 +710,20 @@ namespace MORWHA::Engine {
                 stats.cachedFiles,
                 elapsedMs);
         }
+    }
+
+    void HybridSkinService::ClearRuntimeFormsOnRevert() noexcept {
+        std::lock_guard lock(mutex_);
+        // Drop cached transient 0xFFxxxxxx FormIDs without dereferencing pointers while keeping
+        // disk DDS slot paths (generatedSlotPaths_ / generatedChildSlotPaths_) intact so fresh
+        // runtime TXST/ARMA/ARMO/HeadPart clones rebuild in <1 ms on PostLoadGame.
+        archetypeTxstCache_.clear();
+        hybridArmaCache_.clear();
+        hybridSkinArmorCache_.clear();
+        hybridFacePartCache_.clear();
+        runtimeHybridSkins_.clear();
+        runtimeHybridFaceParts_.clear();
+        runtimeHybridFaceTxsts_.clear();
     }
 
     bool HybridSkinService::IsCoatGroupReadyForSettings(
@@ -1289,19 +1306,36 @@ namespace MORWHA::Engine {
         return txst;
     }
 
-    const HybridSkinService::GeneratedArchetypeSet* HybridSkinService::GetOrGenerateArchetypeTextureSets(
+    bool HybridSkinService::GetOrGenerateArchetypeTextureSets(
         const Core::HybridCoatDescriptor& coat,
-        Foundation::Sex sex) {
+        Foundation::Sex sex,
+        LiveArchetypeSet& outSet) {
+        outSet = {};
         const std::string cacheKey = MakeArchetypeCacheKey(coat.id, sex, resolutionMode_);
         if (const auto it = archetypeTxstCache_.find(cacheKey); it != archetypeTxstCache_.end()) {
-            return &it->second;
+            auto* fTx = LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.faceTxstId);
+            auto* bTx = LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.bodyTxstId);
+            auto* hTx = LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.handsTxstId);
+            auto* tTx = (it->second.tailTxstId != 0u)
+                            ? LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.tailTxstId)
+                            : nullptr;
+            if (fTx && bTx && hTx && (!it->second.expectsTailTxst || tTx != nullptr)) {
+                outSet = LiveArchetypeSet{
+                    .faceTxst = fTx,
+                    .bodyTxst = bTx,
+                    .handsTxst = hTx,
+                    .tailTxst = tTx
+                };
+                return true;
+            }
+            archetypeTxstCache_.erase(it);
         }
 
         const BaseSkinFamily fam = FamilyForCoatGroup(coat.group);
         const auto sexIdx = static_cast<std::size_t>(sex);
         const auto& base = basePaths_[static_cast<std::size_t>(fam)][sexIdx];
         if (!base.valid) {
-            return nullptr;
+            return false;
         }
 
         auto resolveSlotPaths = [&](SkinSurfaceSlot slot, GeneratedPartPaths& outPaths) -> bool {
@@ -1333,15 +1367,15 @@ namespace MORWHA::Engine {
                 "HybridSkinService: Failed resolving hybrid skin maps for '{}' (sex={})",
                 coat.id,
                 static_cast<unsigned>(sex));
-            return nullptr;
+            return false;
         }
 
-        GeneratedArchetypeSet set{};
+        LiveArchetypeSet set{};
         set.faceTxst = CreateRuntimeSkinTextureSet("MORWHA_TxFace_" + cacheKey, facePaths);
         set.bodyTxst = CreateRuntimeSkinTextureSet("MORWHA_TxBody_" + cacheKey, bodyPaths);
         set.handsTxst = CreateRuntimeSkinTextureSet("MORWHA_TxHands_" + cacheKey, handsPaths);
         if (!set.faceTxst || !set.bodyTxst || !set.handsTxst) {
-            return nullptr;
+            return false;
         }
 
         if (coat.group == Core::HybridCoatGroup::HumanoidKhajiitFur ||
@@ -1363,7 +1397,7 @@ namespace MORWHA::Engine {
             }
         }
 
-        runtimeHybridFaceTxsts_.push_back(set.faceTxst);
+        runtimeHybridFaceTxsts_[static_cast<const void*>(set.faceTxst)] = set.faceTxst->GetFormID();
 
         MORWHA_LOG_INFO(
             "HybridSkinService: Bound hybrid TXSTs '{}' (sex={}, resMode={}, faceTx={:08X}, bodyTx={:08X}, handsTx={:08X})",
@@ -1374,26 +1408,49 @@ namespace MORWHA::Engine {
             set.bodyTxst->GetFormID(),
             set.handsTxst->GetFormID());
 
-        const auto [it, _] = archetypeTxstCache_.emplace(cacheKey, set);
-        return &it->second;
+        archetypeTxstCache_[cacheKey] = GeneratedArchetypeSetIds{
+            .faceTxstId = set.faceTxst->GetFormID(),
+            .bodyTxstId = set.bodyTxst->GetFormID(),
+            .handsTxstId = set.handsTxst->GetFormID(),
+            .tailTxstId = set.tailTxst ? set.tailTxst->GetFormID() : 0u,
+            .expectsTailTxst = (set.tailTxst != nullptr)
+        };
+        outSet = set;
+        return true;
     }
 
-    const HybridSkinService::GeneratedArchetypeSet*
-    HybridSkinService::GetOrGenerateChildArchetypeTextureSets(
+    bool HybridSkinService::GetOrGenerateChildArchetypeTextureSets(
         const Core::HybridCoatDescriptor& coat,
-        Foundation::Sex sex) {
+        Foundation::Sex sex,
+        LiveArchetypeSet& outSet) {
+        outSet = {};
         if (coat.group != Core::HybridCoatGroup::HumanoidKhajiitFur &&
             coat.group != Core::HybridCoatGroup::HumanoidArgonianLizard) {
-            return nullptr;
+            return false;
         }
         const std::string cacheKey = MakeChildArchetypeCacheKey(coat.id, sex, resolutionMode_);
         if (const auto it = archetypeTxstCache_.find(cacheKey); it != archetypeTxstCache_.end()) {
-            return &it->second;
+            auto* fTx = LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.faceTxstId);
+            auto* bTx = LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.bodyTxstId);
+            auto* hTx = LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.handsTxstId);
+            auto* tTx = (it->second.tailTxstId != 0u)
+                            ? LookupLiveDynamicForm<RE::BGSTextureSet>(it->second.tailTxstId)
+                            : nullptr;
+            if (fTx && bTx && hTx && (!it->second.expectsTailTxst || tTx != nullptr)) {
+                outSet = LiveArchetypeSet{
+                    .faceTxst = fTx,
+                    .bodyTxst = bTx,
+                    .handsTxst = hTx,
+                    .tailTxst = tTx
+                };
+                return true;
+            }
+            archetypeTxstCache_.erase(it);
         }
 
         const auto sexIdx = static_cast<std::size_t>(sex);
         if (sexIdx >= 2u || !childBasePaths_[sexIdx].valid) {
-            return nullptr;
+            return false;
         }
 
         auto resolveChildSlot = [&](ChildSkinSurfaceSlot slot,
@@ -1439,15 +1496,15 @@ namespace MORWHA::Engine {
                 "HybridSkinService: Failed resolving child hybrid skin maps for '{}' (sex={})",
                 coat.id,
                 static_cast<unsigned>(sex));
-            return nullptr;
+            return false;
         }
 
-        GeneratedArchetypeSet set{};
+        LiveArchetypeSet set{};
         set.faceTxst = CreateRuntimeChildSkinTextureSet("MORWHA_TxFace_" + cacheKey, facePaths);
         set.bodyTxst = CreateRuntimeChildSkinTextureSet("MORWHA_TxBody_" + cacheKey, bodyPaths);
         set.handsTxst = CreateRuntimeChildSkinTextureSet("MORWHA_TxHands_" + cacheKey, handsPaths);
         if (!set.faceTxst || !set.bodyTxst || !set.handsTxst) {
-            return nullptr;
+            return false;
         }
 
         const auto tailKind = (coat.group == Core::HybridCoatGroup::HumanoidKhajiitFur)
@@ -1466,7 +1523,7 @@ namespace MORWHA::Engine {
             set.tailTxst = CreateRuntimeSkinTextureSet("MORWHA_TxTail_" + cacheKey, tIt->second);
         }
 
-        runtimeHybridFaceTxsts_.push_back(set.faceTxst);
+        runtimeHybridFaceTxsts_[static_cast<const void*>(set.faceTxst)] = set.faceTxst->GetFormID();
 
         MORWHA_LOG_INFO(
             "HybridSkinService: Bound child hybrid TXSTs '{}' (sex={}, uv={}, msn={}, faceTx={:08X}, bodyTx={:08X}, handsTx={:08X})",
@@ -1478,8 +1535,15 @@ namespace MORWHA::Engine {
             set.bodyTxst->GetFormID(),
             set.handsTxst->GetFormID());
 
-        const auto [it, _] = archetypeTxstCache_.emplace(cacheKey, set);
-        return &it->second;
+        archetypeTxstCache_[cacheKey] = GeneratedArchetypeSetIds{
+            .faceTxstId = set.faceTxst->GetFormID(),
+            .bodyTxstId = set.bodyTxst->GetFormID(),
+            .handsTxstId = set.handsTxst->GetFormID(),
+            .tailTxstId = set.tailTxst ? set.tailTxst->GetFormID() : 0u,
+            .expectsTailTxst = (set.tailTxst != nullptr)
+        };
+        outSet = set;
+        return true;
     }
 
     RE::TESObjectARMA* HybridSkinService::GetOrCreateHybridArmaClone(
@@ -1496,7 +1560,10 @@ namespace MORWHA::Engine {
             (sex == Foundation::Sex::Female) ? 'F' : 'M',
             overrideTxst->GetFormID());
         if (const auto it = hybridArmaCache_.find(key); it != hybridArmaCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::TESObjectARMA>(it->second)) {
+                return live;
+            }
+            hybridArmaCache_.erase(it);
         }
 
         auto* clone = RE::IFormFactory::Create<RE::TESObjectARMA>();
@@ -1527,7 +1594,7 @@ namespace MORWHA::Engine {
         clone->SetFormEditorID(edid.c_str());
         clone->InitItem();
 
-        hybridArmaCache_.emplace(key, clone);
+        hybridArmaCache_[key] = clone->GetFormID();
         return clone;
     }
 
@@ -1540,7 +1607,10 @@ namespace MORWHA::Engine {
         const std::string key =
             std::format("{:08X}_{:08X}", baseFacePart->GetFormID(), faceTxst->GetFormID());
         if (const auto it = hybridFacePartCache_.find(key); it != hybridFacePartCache_.end()) {
-            return it->second;
+            if (auto* live = LookupLiveDynamicForm<RE::BGSHeadPart>(it->second)) {
+                return live;
+            }
+            hybridFacePartCache_.erase(it);
         }
 
         auto* clone = RE::IFormFactory::Create<RE::BGSHeadPart>();
@@ -1568,8 +1638,8 @@ namespace MORWHA::Engine {
         clone->SetFormEditorID(edid.c_str());
         clone->InitItem();
 
-        hybridFacePartCache_.emplace(key, clone);
-        runtimeHybridFaceParts_.push_back(clone);
+        hybridFacePartCache_[key] = clone->GetFormID();
+        runtimeHybridFaceParts_[static_cast<const void*>(clone)] = clone->GetFormID();
         return clone;
     }
 
@@ -1596,10 +1666,11 @@ namespace MORWHA::Engine {
         }
 
         const bool isChildRace = IsEffectiveChildRace(resolvedRace);
-        const auto* txstSet = isChildRace
-            ? GetOrGenerateChildArchetypeTextureSets(*coat, sex)
-            : GetOrGenerateArchetypeTextureSets(*coat, sex);
-        if (!txstSet) {
+        LiveArchetypeSet txstSet{};
+        const bool txstOk = isChildRace
+            ? GetOrGenerateChildArchetypeTextureSets(*coat, sex, txstSet)
+            : GetOrGenerateArchetypeTextureSets(*coat, sex, txstSet);
+        if (!txstOk) {
             return result;
         }
 
@@ -1672,18 +1743,18 @@ namespace MORWHA::Engine {
             }
         }
 
-        const GeneratedArchetypeSet* faceTxstSet = txstSet;
+        LiveArchetypeSet faceTxstSet = txstSet;
         if (faceSex != sex) {
-            if (const auto* altFaceSet = GetOrGenerateArchetypeTextureSets(*coat, faceSex);
-                altFaceSet && altFaceSet->faceTxst) {
+            LiveArchetypeSet altFaceSet{};
+            if (GetOrGenerateArchetypeTextureSets(*coat, faceSex, altFaceSet) && altFaceSet.faceTxst) {
                 faceTxstSet = altFaceSet;
             }
         }
 
-        result.faceTextureSet = faceTxstSet->faceTxst;
+        result.faceTextureSet = faceTxstSet.faceTxst;
         if (baseFaceHeadPart) {
             result.faceHeadPartClone =
-                GetOrCreateHybridFaceHeadPartClone(baseFaceHeadPart, faceTxstSet->faceTxst);
+                GetOrCreateHybridFaceHeadPartClone(baseFaceHeadPart, faceTxstSet.faceTxst);
         }
 
         RE::TESObjectARMO* effectiveBaseSkin = baseSkin ? baseSkin : resolvedRace->skin;
@@ -1696,8 +1767,8 @@ namespace MORWHA::Engine {
         if (tailArma && !IsArmaValidForRaceSafe(tailArma, resolvedRace)) {
             tailArma = nullptr;
         }
-        if (tailArma != nullptr && txstSet->tailTxst != nullptr) {
-            if (auto* hybridTail = GetOrCreateHybridArmaClone(tailArma, sex, txstSet->tailTxst, "Tail")) {
+        if (tailArma != nullptr && txstSet.tailTxst != nullptr) {
+            if (auto* hybridTail = GetOrCreateHybridArmaClone(tailArma, sex, txstSet.tailTxst, "Tail")) {
                 tailArma = hybridTail;
             }
         }
@@ -1710,8 +1781,11 @@ namespace MORWHA::Engine {
             coat->id,
             tailArma ? tailArma->GetFormID() : 0u);
         if (const auto it = hybridSkinArmorCache_.find(armoKey); it != hybridSkinArmorCache_.end()) {
-            result.skinArmor = it->second;
-            return result;
+            if (auto* liveSkin = LookupLiveDynamicForm<RE::TESObjectARMO>(it->second)) {
+                result.skinArmor = liveSkin;
+                return result;
+            }
+            hybridSkinArmorCache_.erase(it);
         }
 
         auto* customSkin = RE::IFormFactory::Create<RE::TESObjectARMO>();
@@ -1796,13 +1870,13 @@ namespace MORWHA::Engine {
                     const char* sexModel = a->bipedModels[targetSexIdx].GetModel();
                     const bool hasModelForSex = (sexModel != nullptr && sexModel[0] != '\0');
                     if (hasModelForSex && isCoreBodyFeet) {
-                        if (auto* bodyClone = GetOrCreateHybridArmaClone(a, sex, txstSet->bodyTxst, "Body")) {
+                        if (auto* bodyClone = GetOrCreateHybridArmaClone(a, sex, txstSet.bodyTxst, "Body")) {
                             customSkin->armorAddons.push_back(bodyClone);
                             ++clonedBodyCount;
                             continue;
                         }
                     } else if (hasModelForSex && isCoreHands) {
-                        if (auto* handsClone = GetOrCreateHybridArmaClone(a, sex, txstSet->handsTxst, "Hands")) {
+                        if (auto* handsClone = GetOrCreateHybridArmaClone(a, sex, txstSet.handsTxst, "Hands")) {
                             customSkin->armorAddons.push_back(handsClone);
                             ++clonedHandsCount;
                             continue;
@@ -1893,8 +1967,8 @@ namespace MORWHA::Engine {
             clonedBodyCount,
             clonedHandsCount);
 
-        hybridSkinArmorCache_.emplace(armoKey, customSkin);
-        runtimeHybridSkins_.push_back(customSkin);
+        hybridSkinArmorCache_[armoKey] = customSkin->GetFormID();
+        runtimeHybridSkins_[static_cast<const void*>(customSkin)] = customSkin->GetFormID();
         result.skinArmor = customSkin;
         return result;
     }
@@ -1909,7 +1983,9 @@ namespace MORWHA::Engine {
             return false;
         }
         std::lock_guard lock(mutex_);
-        if (std::ranges::find(runtimeHybridSkins_, skin) != runtimeHybridSkins_.end()) {
+        if (const auto sIt = runtimeHybridSkins_.find(static_cast<const void*>(skin));
+            sIt != runtimeHybridSkins_.end() &&
+            LookupLiveDynamicForm<RE::TESObjectARMO>(sIt->second) == skin) {
             return true;
         }
 
@@ -1922,7 +1998,14 @@ namespace MORWHA::Engine {
         if (txIt == archetypeTxstCache_.end()) {
             return false;
         }
-        const auto& txstSet = txIt->second;
+        auto* bodyTxst = LookupLiveDynamicForm<RE::BGSTextureSet>(txIt->second.bodyTxstId);
+        auto* handsTxst = LookupLiveDynamicForm<RE::BGSTextureSet>(txIt->second.handsTxstId);
+        auto* tailTxst = (txIt->second.tailTxstId != 0u)
+                             ? LookupLiveDynamicForm<RE::BGSTextureSet>(txIt->second.tailTxstId)
+                             : nullptr;
+        if (!bodyTxst || !handsTxst || (txIt->second.expectsTailTxst && !tailTxst)) {
+            return false;
+        }
         const auto targetSexIdx =
             (sex == Foundation::Sex::Female) ? RE::SEXES::kFemale : RE::SEXES::kMale;
         RE::TESObjectARMA* expectedTail =
@@ -1941,17 +2024,17 @@ namespace MORWHA::Engine {
                 continue;
             }
             if (a == expectedTail ||
-                (expectedTail != nullptr && txstSet.tailTxst != nullptr &&
-                 a->HasPartOf(Slot::kTail) && a->skinTextures[targetSexIdx] == txstSet.tailTxst)) {
+                (expectedTail != nullptr && tailTxst != nullptr &&
+                 a->HasPartOf(Slot::kTail) && a->skinTextures[targetSexIdx] == tailTxst)) {
                 hasExpectedTail = true;
             }
             if (!IsArmaValidForRaceSafe(a, resolvedRace)) {
                 continue;
             }
-            if (a->HasPartOf(Slot::kBody) && a->skinTextures[targetSexIdx] == txstSet.bodyTxst) {
+            if (a->HasPartOf(Slot::kBody) && a->skinTextures[targetSexIdx] == bodyTxst) {
                 hasHybridBody = true;
             }
-            if (a->HasPartOf(Slot::kHands) && a->skinTextures[targetSexIdx] == txstSet.handsTxst) {
+            if (a->HasPartOf(Slot::kHands) && a->skinTextures[targetSexIdx] == handsTxst) {
                 hasHybridHands = true;
             }
         }
@@ -1996,7 +2079,9 @@ namespace MORWHA::Engine {
             return false;
         }
         std::lock_guard lock(mutex_);
-        return std::ranges::find(runtimeHybridSkins_, skin) != runtimeHybridSkins_.end();
+        const auto it = runtimeHybridSkins_.find(static_cast<const void*>(skin));
+        return it != runtimeHybridSkins_.end() &&
+               LookupLiveDynamicForm<RE::TESObjectARMO>(it->second) == skin;
     }
 
     bool HybridSkinService::IsRuntimeHybridFacePart(const RE::BGSHeadPart* part) const noexcept {
@@ -2004,7 +2089,9 @@ namespace MORWHA::Engine {
             return false;
         }
         std::lock_guard lock(mutex_);
-        return std::ranges::find(runtimeHybridFaceParts_, part) != runtimeHybridFaceParts_.end();
+        const auto it = runtimeHybridFaceParts_.find(static_cast<const void*>(part));
+        return it != runtimeHybridFaceParts_.end() &&
+               LookupLiveDynamicForm<RE::BGSHeadPart>(it->second) == part;
     }
 
     bool HybridSkinService::IsRuntimeHybridFaceTextureSet(const RE::BGSTextureSet* txst) const noexcept {
@@ -2012,7 +2099,9 @@ namespace MORWHA::Engine {
             return false;
         }
         std::lock_guard lock(mutex_);
-        return std::ranges::find(runtimeHybridFaceTxsts_, txst) != runtimeHybridFaceTxsts_.end();
+        const auto it = runtimeHybridFaceTxsts_.find(static_cast<const void*>(txst));
+        return it != runtimeHybridFaceTxsts_.end() &&
+               LookupLiveDynamicForm<RE::BGSTextureSet>(it->second) == txst;
     }
 
     std::string HybridSkinService::DumpDiagnosticSummaryJson() const {

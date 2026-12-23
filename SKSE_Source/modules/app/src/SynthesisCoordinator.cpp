@@ -19,7 +19,6 @@
 #include "morwha/engine/MortalHeritageKeywordService.h"
 #include "morwha/engine/Mortal3dSyncService.h"
 #include "morwha/engine/MortalSpawner.h"
-#include "morwha/engine/NpcVisualReskinService.h"
 #include "morwha/engine/PartialRerollApplier.h"
 #include "morwha/engine/SkseSerializationCallbacks.h"
 #include "morwha/engine/TesNpcHydrator.h"
@@ -415,7 +414,6 @@ namespace MORWHA::App {
         (void)ReloadSettingsFromIni();
         auto& dpf = Engine::DpfClient::GetSingleton();
         dpf.InitializeAtDataLoaded();
-        Engine::NpcVisualReskinService::GetSingleton().InstallHooksOnce();
         Engine::Mortal3dSyncService::GetSingleton().RegisterEventSink();
 
         const auto tHeadPartsStart = std::chrono::steady_clock::now();
@@ -592,13 +590,103 @@ namespace MORWHA::App {
     void SynthesisCoordinator::OnSessionRevert() noexcept {
         State::BumpSessionEpoch("SessionRevert");
         Engine::Mortal3dSyncService::GetSingleton().ClearPendingOnRevert();
-        Engine::NpcVisualReskinService::GetSingleton().ClearAllOnRevert();
-        if (IsReady() && !registryCorrupt_.load(std::memory_order_acquire)) {
+        if (!IsReady()) {
+            return;
+        }
+        if (!needsPostRevertRehydration_.exchange(true, std::memory_order_acq_rel)) {
+            std::vector<std::uint32_t> hydratedNpcIds;
+            {
+                std::lock_guard lock(registryMutex_);
+                hydratedNpcIds.reserve(hydratedNpcToSlotKey_.size());
+                for (const auto& [npcId, slotKey] : hydratedNpcToSlotKey_) {
+                    (void)slotKey;
+                    hydratedNpcIds.push_back(npcId);
+                }
+            }
+            for (const std::uint32_t npcId : hydratedNpcIds) {
+                if (auto* npc = RE::TESForm::LookupByID<RE::TESNPC>(npcId)) {
+                    Engine::ScrubDynamicPointersFromHydratedNpc(npc);
+                }
+            }
+        }
+        Engine::ClearHydratorRuntimeCachesOnRevert();
+        Engine::ChimeraAccessoryCatalog::GetSingleton().ClearRuntimeFormsOnRevert();
+        Engine::HybridSkinService::GetSingleton().ClearRuntimeFormsOnRevert();
+        if (!registryCorrupt_.load(std::memory_order_acquire)) {
             (void)PurgeUncommittedSpecs();
         }
     }
 
+    void SynthesisCoordinator::RehydratePersistedSpecsAfterRevert() noexcept {
+        if (!IsReady() || !needsPostRevertRehydration_.exchange(false, std::memory_order_acq_rel)) {
+            return;
+        }
+        auto& dpf = Engine::DpfClient::GetSingleton();
+        if (!dpf.IsDpfAvailable() || registryCorrupt_.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        std::vector<State::DynamicNpcSpec> specsToHydrate;
+        {
+            std::lock_guard lock(registryMutex_);
+            specsToHydrate = specs_;
+            hydratedNpcToSlotKey_.clear();
+        }
+        if (specsToHydrate.empty()) {
+            return;
+        }
+
+        std::size_t hydratedCount = 0u;
+        for (const auto& spec : specsToHydrate) {
+            const auto slot = dpf.AcquireOrRecoverNpcSlot(spec.slotKey);
+            if (!slot || !slot->npc) {
+                MORWHA_LOG_ERROR(
+                    "SynthesisCoordinator: Could not recover DPF slot for '{}' after revert",
+                    spec.slotKey);
+                continue;
+            }
+            if (!Engine::HydrateTesNpc(slot->npc, spec, /*isMidSession=*/false)) {
+                MORWHA_LOG_ERROR(
+                    "SynthesisCoordinator: Failed to re-hydrate TESNPC {:08X} ('{}') after revert",
+                    slot->npc->GetFormID(),
+                    spec.slotKey);
+                continue;
+            }
+            {
+                std::lock_guard lock(registryMutex_);
+                hydratedNpcToSlotKey_[slot->npc->GetFormID()] = spec.slotKey;
+            }
+            Engine::Mortal3dSyncService::GetSingleton().RegisterHydratedNpc(
+                slot->npc->GetFormID(),
+                spec.slotKey,
+                spec.hairColor,
+                Foundation::RgbColor{
+                    slot->npc->bodyTintColor.red,
+                    slot->npc->bodyTintColor.green,
+                    slot->npc->bodyTintColor.blue
+                },
+                spec.tailColor,
+                spec.hornColor,
+                ResolveSpecEarHairTint(spec),
+                ResolveSpecEarMorphDeltas(spec));
+            ++hydratedCount;
+        }
+        MORWHA_LOG_INFO(
+            "SynthesisCoordinator: Re-hydrated {}/{} persisted dynamic NPC(s) after session revert",
+            hydratedCount,
+            specsToHydrate.size());
+    }
+
+    void SynthesisCoordinator::OnNewGame() noexcept {
+        OnSessionRevert();
+        RehydratePersistedSpecsAfterRevert();
+    }
+
     void SynthesisCoordinator::OnPostLoadGame() noexcept {
+        const bool hadRevertScrub =
+            needsPostRevertRehydration_.load(std::memory_order_acquire);
+        RehydratePersistedSpecsAfterRevert();
+
         const auto links = Serialization::ReconcileLinksOnPostLoad();
         auto& syncService = Engine::Mortal3dSyncService::GetSingleton();
         std::size_t queuedCount = 0;
@@ -606,6 +694,9 @@ namespace MORWHA::App {
         for (const auto& link : links) {
             auto* actor = RE::TESForm::LookupByID<RE::Actor>(link.actorRefId.raw());
             if (actor && !actor->IsDeleted() && !actor->IsDisabled()) {
+                if (hadRevertScrub && actor->Is3DLoaded()) {
+                    actor->DoReset3D(true);
+                }
                 if (syncService.QueueActor3dSync(actor)) {
                     ++queuedCount;
                 } else {
@@ -613,7 +704,6 @@ namespace MORWHA::App {
                 }
             }
         }
-        Engine::NpcVisualReskinService::GetSingleton().ReconcileAndQueueOnPostLoad();
         if (!links.empty()) {
             MORWHA_LOG_INFO(
                 "SynthesisCoordinator: PostLoad reconciled {} mortal link(s), queued {} 3D sync(s) ({} off-cell deferred)",

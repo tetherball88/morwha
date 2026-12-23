@@ -68,7 +68,10 @@ namespace MORWHA::Serialization {
         if (const auto hook = PostSaveHookSlot().load(std::memory_order_acquire)) {
             hook(snapshot);
         }
-        MORWHA_LOG_INFO("SaveCallback: Saved {} dynamic mortal link(s) to 'MRWH' co-save", snapshot.size());
+
+        MORWHA_LOG_INFO(
+            "SaveCallback: Saved {} dynamic mortal link(s) to 'MRWH' co-save",
+            snapshot.size());
     }
 
     void LoadCallback(SKSE::SerializationInterface* serialization) {
@@ -82,49 +85,56 @@ namespace MORWHA::Serialization {
         std::uint32_t length = 0;
 
         while (serialization->GetNextRecordInfo(type, version, length)) {
-            if (type != State::kLinksChunkId) {
-                continue;
-            }
-            if (version != State::kCoSaveFormatVersion ||
-                length > (16u * 1024u * 1024u)) {
-                MORWHA_LOG_WARN("LoadCallback: Unsupported 'LNKS' version={} or length={}", version, length);
-                continue;
-            }
+            if (type == State::kLinksChunkId) {
+                if (version != State::kCoSaveFormatVersion ||
+                    length > (16u * 1024u * 1024u)) {
+                    MORWHA_LOG_WARN(
+                        "LoadCallback: Unsupported 'LNKS' version={} or length={}",
+                        version,
+                        length);
+                    continue;
+                }
 
-            std::vector<std::uint8_t> payload(length);
-            if (length > 0 && !serialization->ReadRecordData(payload.data(), length)) {
-                MORWHA_LOG_ERROR("LoadCallback: Truncated 'LNKS' payload (expected {} bytes)", length);
-                RevertCallback(serialization);
-                return;
-            }
-
-            if (!State::DecodeSpawnedLinks(payload, loadedLinks)) {
-                MORWHA_LOG_ERROR("LoadCallback: Malformed 'LNKS' payload; reverting co-save state");
-                RevertCallback(serialization);
-                return;
-            }
-
-            auto resolveOrClear = [&](Foundation::FormRawId& id, std::string_view fieldName, std::string_view slotKey) {
-                if (id.IsNull()) {
+                std::vector<std::uint8_t> payload(length);
+                if (length > 0 && !serialization->ReadRecordData(payload.data(), length)) {
+                    MORWHA_LOG_ERROR(
+                        "LoadCallback: Truncated 'LNKS' payload (expected {} bytes)",
+                        length);
+                    RevertCallback(serialization);
                     return;
                 }
-                RE::FormID resolved = 0;
-                if (serialization->ResolveFormID(id.raw(), resolved)) {
-                    id = Foundation::FormRawId{ resolved };
-                } else {
-                    MORWHA_LOG_WARN(
-                        "LoadCallback: Failed to resolve {} {:08X} for key '{}'",
-                        fieldName,
-                        id.raw(),
-                        slotKey);
-                    id = Foundation::FormRawId{ 0 };
-                }
-            };
 
-            for (auto& link : loadedLinks) {
-                resolveOrClear(link.actorRefId, "actorRefId", link.slotKey);
-                resolveOrClear(link.donorARefId, "donorARefId", link.slotKey);
-                resolveOrClear(link.donorBRefId, "donorBRefId", link.slotKey);
+                if (!State::DecodeSpawnedLinks(payload, loadedLinks)) {
+                    MORWHA_LOG_ERROR(
+                        "LoadCallback: Malformed 'LNKS' payload; reverting co-save state");
+                    RevertCallback(serialization);
+                    return;
+                }
+
+                auto resolveOrClear = [&](Foundation::FormRawId& id,
+                                          std::string_view fieldName,
+                                          std::string_view slotKey) {
+                    if (id.IsNull()) {
+                        return;
+                    }
+                    RE::FormID resolved = 0;
+                    if (serialization->ResolveFormID(id.raw(), resolved)) {
+                        id = Foundation::FormRawId{ resolved };
+                    } else {
+                        MORWHA_LOG_WARN(
+                            "LoadCallback: Failed to resolve {} {:08X} for key '{}'",
+                            fieldName,
+                            id.raw(),
+                            slotKey);
+                        id = Foundation::FormRawId{ 0 };
+                    }
+                };
+
+                for (auto& link : loadedLinks) {
+                    resolveOrClear(link.actorRefId, "actorRefId", link.slotKey);
+                    resolveOrClear(link.donorARefId, "donorARefId", link.slotKey);
+                    resolveOrClear(link.donorBRefId, "donorBRefId", link.slotKey);
+                }
             }
         }
 
@@ -133,8 +143,10 @@ namespace MORWHA::Serialization {
             std::lock_guard lock(LinksMutex());
             ActiveLinks() = std::move(loadedLinks);
         }
-        MORWHA_LOG_INFO("LoadCallback: Restored {} dynamic mortal link(s) from 'MRWH' co-save",
-                        restoredCount);
+
+        MORWHA_LOG_INFO(
+            "LoadCallback: Restored {} dynamic mortal link(s) from 'MRWH' co-save",
+            restoredCount);
     }
 
     void RevertCallback(SKSE::SerializationInterface*) {

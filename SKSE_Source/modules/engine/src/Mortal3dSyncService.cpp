@@ -209,12 +209,26 @@ namespace MORWHA::Engine {
                             if (!geom) {
                                 return RE::BSVisit::BSVisitControl::kContinue;
                             }
-                            auto* alphaProp = geom->GetGeometryRuntimeData().alphaProperty.get();
+                            auto& geomData = geom->GetGeometryRuntimeData();
+                            auto* alphaProp = geomData.alphaProperty.get();
                             if (alphaProp &&
                                 alphaProp->GetAlphaBlending() &&
                                 alphaProp->GetAlphaTesting() &&
                                 alphaProp->alphaThreshold == 0u) {
-                                alphaProp->SetAlphaTesting(false);
+                                if (alphaProp->GetRefCount() > 1u) {
+                                    if (auto* clonedObj = alphaProp->Clone()) {
+                                        auto* clonedAlpha =
+                                            netimmerse_cast<RE::NiAlphaProperty*>(clonedObj);
+                                        if (clonedAlpha) {
+                                            clonedAlpha->SetAlphaTesting(false);
+                                            geomData.alphaProperty.reset(clonedAlpha);
+                                        } else if (clonedObj->GetRefCount() == 0u) {
+                                            delete clonedObj;
+                                        }
+                                    }
+                                } else {
+                                    alphaProp->SetAlphaTesting(false);
+                                }
                             }
                             return RE::BSVisit::BSVisitControl::kContinue;
                         });
@@ -367,6 +381,7 @@ namespace MORWHA::Engine {
             if (appliedFgbm || appliedDyn) {
                 if (appliedFgbm) {
                     if (auto& anim = faceNode->GetRuntimeData().animationData; anim) {
+                        RE::BSSpinLockGuard animGuard(anim->lock);
                         anim->unk217 = true;
                     }
                 }
@@ -472,6 +487,9 @@ namespace MORWHA::Engine {
     }
 
     std::optional<HydratedVisualEntry> Mortal3dSyncService::LookupEntry(RE::FormID baseNpcFormId) const {
+        if (baseNpcFormId == 0u) {
+            return std::nullopt;
+        }
         std::lock_guard lock(mutex_);
         const auto it = hydratedByBaseId_.find(baseNpcFormId);
         if (it == hydratedByBaseId_.end()) {
@@ -480,7 +498,7 @@ namespace MORWHA::Engine {
         return it->second;
     }
 
-    bool Mortal3dSyncService::QueueActor3dSync(RE::Actor* actor) {
+    bool Mortal3dSyncService::QueueActor3dSync(RE::Actor* actor, bool followupArmorPasses) {
         if (!actor || actor->IsDeleted() || actor->IsDisabled()) {
             return false;
         }
@@ -498,6 +516,7 @@ namespace MORWHA::Engine {
         const RE::FormID actorFormId = actor->GetFormID();
         const RE::ActorHandle handle = actor->GetHandle();
         const State::SessionEpoch epoch = State::GetSessionEpoch();
+        const std::uint8_t followupCount = followupArmorPasses ? 4u : 0u;
 
         {
             std::lock_guard lock(mutex_);
@@ -508,12 +527,17 @@ namespace MORWHA::Engine {
                 it->handle = handle;
                 it->epoch = epoch;
                 it->retriesRemaining = kDefaultSyncRetries;
+                it->followupPassesRemaining =
+                    (std::max)(it->followupPassesRemaining, followupCount);
+                it->quietFollowupPass = false;
             } else {
                 pendingActors_.push_back(PendingActorSync{
                     .handle = handle,
                     .actorFormId = actorFormId,
                     .epoch = epoch,
-                    .retriesRemaining = kDefaultSyncRetries
+                    .retriesRemaining = kDefaultSyncRetries,
+                    .followupPassesRemaining = followupCount,
+                    .quietFollowupPass = false
                 });
             }
             hasPending_.store(true, std::memory_order_release);
@@ -582,8 +606,8 @@ namespace MORWHA::Engine {
                 }
 
                 RE::TESNPC* npc = actorPtr->GetActorBase();
-                const auto entryOpt = npc ? LookupEntry(npc->GetFormID()) : std::nullopt;
-                if (!entryOpt) {
+                auto entryOpt = npc ? LookupEntry(npc->GetFormID()) : std::nullopt;
+                if (!npc || !entryOpt) {
                     continue;
                 }
 
@@ -604,13 +628,14 @@ namespace MORWHA::Engine {
                         }
                         if (root3D->GetObjectByName("TailBone01") != nullptr) {
                             const auto liveSex = npc->IsFemale()
-                                ? Foundation::Sex::Female
-                                : Foundation::Sex::Male;
-                            ChildRaceCatalog::GetSingleton().NoteLiveTailBoneObserved(npc->race, liveSex);
-                            ChimeraAccessoryCatalog::GetSingleton().RegisterLiveTailCapableChildRace(npc->race);
+                                                     ? Foundation::Sex::Female
+                                                     : Foundation::Sex::Male;
+                            ChildRaceCatalog::GetSingleton().NoteLiveTailBoneObserved(
+                                npc->race, liveSex);
                         }
                     }
-                    if (ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(actorPtr.get())) {
+                    if (ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(
+                            actorPtr.get())) {
                         actorPtr->DoReset3D(true);
                         applyingSync_.store(false, std::memory_order_release);
                         requeue.push_back(item);
@@ -621,8 +646,8 @@ namespace MORWHA::Engine {
                         static_cast<float>(entryOpt->hairColor.g) / 128.0f,
                         static_cast<float>(entryOpt->hairColor.b) / 128.0f
                     };
-                    // Run base hair/skin updates before custom part tinting so
-                    // Actor::UpdateSkinColor() (UpdateBodyTint) never clobbers horn or ear tints.
+                    // Run base hair/skin updates before custom part tinting so UpdateBodyTint never
+                    // clobbers horn or ear tints.
                     root3D->UpdateHairColor(hairColor);
                     ApplyCompensatedActorHairTint(npc, faceNode, entryOpt->hairColor);
                     actorPtr->UpdateSkinColor();
@@ -702,14 +727,29 @@ namespace MORWHA::Engine {
                         }
                     }
 
-                    const double syncMs =
-                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tSyncStart).count();
-                    MORWHA_LOG_INFO(
-                        "Mortal3dSyncService: Synced 3D hair & skin shaders for actor {:08X} (base {:08X}, key '{}', elapsed={:.1f}ms)",
-                        actorPtr->GetFormID(),
-                        npc->GetFormID(),
-                        entryOpt->slotKey,
-                        syncMs);
+                    if (!item.quietFollowupPass) {
+                        const double syncMs =
+                            std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - tSyncStart)
+                                .count();
+                        MORWHA_LOG_INFO(
+                            "Mortal3dSyncService: Synced 3D hair & skin shaders for actor {:08X} (base {:08X}, key '{}', elapsed={:.1f}ms)",
+                            actorPtr->GetFormID(),
+                            npc->GetFormID(),
+                            entryOpt->slotKey,
+                            syncMs);
+                    }
+                    // When armor/clothing is equipped or unequipped, BipedAnim finishes attaching
+                    // the newly exposed naked body/hand/foot geometries asynchronously across the
+                    // next few unpaused frames. Do not consume follow-up passes while paused (e.g.
+                    // when `unequipall` is typed in the open console before BipedAnim ticks).
+                    if (item.followupPassesRemaining > 0u) {
+                        if (!gamePaused) {
+                            --item.followupPassesRemaining;
+                        }
+                        item.quietFollowupPass = true;
+                        requeue.push_back(item);
+                    }
                 } else {
                     if (!gamePaused) {
                         if (item.retriesRemaining > 0) {
@@ -769,7 +809,7 @@ namespace MORWHA::Engine {
             return RE::BSEventNotifyControl::kContinue;
         }
         if (auto* actor = event->actor->As<RE::Actor>()) {
-            QueueActor3dSync(actor);
+            QueueActor3dSync(actor, /*followupArmorPasses=*/true);
         }
         return RE::BSEventNotifyControl::kContinue;
     }
