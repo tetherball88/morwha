@@ -99,6 +99,160 @@ namespace MORWHA::Engine {
         std::mutex g_ownedNpcSuballocMutex;
         std::unordered_map<RE::FormID, OwnedNpcSuballocations> g_ownedNpcSuballocs;
 
+        std::mutex g_runtimeTailFixSkinMutex;
+        std::unordered_map<std::uint64_t, RE::TESObjectARMO*> g_runtimeTailFixSkinCache;
+        std::unordered_set<const RE::TESObjectARMO*> g_runtimeTailFixSkinSet;
+
+        [[nodiscard]] bool IsRuntimeTailFixSkin(const RE::TESObjectARMO* skin) noexcept {
+            if (!skin) {
+                return false;
+            }
+            std::lock_guard lock(g_runtimeTailFixSkinMutex);
+            return g_runtimeTailFixSkinSet.contains(skin);
+        }
+
+        [[nodiscard]] bool ArmaDirectlyListsRace(
+            const RE::TESObjectARMA* arma,
+            const RE::TESRace* race) noexcept {
+            if (!arma || arma->IsDeleted() || !race) {
+                return false;
+            }
+            if (arma->race == race) {
+                return true;
+            }
+            for (const auto* additional : arma->additionalRaces) {
+                if (additional == race) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Some custom race plugins duplicate vanilla SkinNaked/SkinNakedBeast and leave an
+        // indirect DefaultRace kTail ARMA (e.g. NakedTailArgonian) ahead of the race's own
+        // direct-matching kTail ARMA. Without mutating third-party records, clone a cached
+        // private skin for MORWHA NPCs with shadowed indirect kTail ARMAs stripped so the
+        // race's explicit tail ARMA wins cleanly.
+        [[nodiscard]] RE::TESObjectARMO* GetOrCreateRaceSkinWithPreferredDirectTail(
+            RE::TESObjectARMO* baseSkin,
+            RE::TESRace* resolvedRace) {
+            if (!baseSkin || !resolvedRace || baseSkin->armorAddons.empty()) {
+                return nullptr;
+            }
+            using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
+            constexpr std::uint32_t kNpos = static_cast<std::uint32_t>(-1);
+            std::uint32_t firstIndirectTailIdx = kNpos;
+            std::uint32_t firstDirectTailIdx = kNpos;
+            for (std::uint32_t i = 0u; i < baseSkin->armorAddons.size(); ++i) {
+                const auto* a = baseSkin->armorAddons[i];
+                if (!a || a->IsDeleted() || !a->HasPartOf(Slot::kTail)) {
+                    continue;
+                }
+                if (ArmaDirectlyListsRace(a, resolvedRace)) {
+                    if (firstDirectTailIdx == kNpos) {
+                        firstDirectTailIdx = i;
+                    }
+                } else if (IsArmaValidForRaceSafe(a, resolvedRace)) {
+                    if (firstIndirectTailIdx == kNpos) {
+                        firstIndirectTailIdx = i;
+                    }
+                }
+            }
+            if (firstDirectTailIdx == kNpos ||
+                firstIndirectTailIdx == kNpos ||
+                firstDirectTailIdx < firstIndirectTailIdx) {
+                return nullptr;
+            }
+
+            const std::uint64_t cacheKey =
+                (static_cast<std::uint64_t>(baseSkin->GetFormID()) << 32u) |
+                static_cast<std::uint64_t>(resolvedRace->GetFormID());
+            {
+                std::lock_guard lock(g_runtimeTailFixSkinMutex);
+                if (const auto it = g_runtimeTailFixSkinCache.find(cacheKey);
+                    it != g_runtimeTailFixSkinCache.end()) {
+                    return it->second;
+                }
+            }
+
+            auto* fixedSkin = RE::IFormFactory::Create<RE::TESObjectARMO>();
+            if (!fixedSkin) {
+                return nullptr;
+            }
+
+            const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
+            fixedSkin->formFlags =
+                baseSkin->formFlags | RE::TESObjectARMO::RecordFlags::kNonPlayable;
+            fixedSkin->race = baseSkin->race ? baseSkin->race : resolvedRace;
+            fixedSkin->armorRating = baseSkin->armorRating;
+            fixedSkin->bipedModelData = baseSkin->bipedModelData;
+            fixedSkin->bipedModelData.armorType = RE::BIPED_MODEL::ArmorType::kClothing;
+            if (isChildSkin) {
+                fixedSkin->RemoveSlotFromMask(Slot::kModPelvisSecondary);
+            }
+            if (const auto baseKws = baseSkin->GetKeywords(); !baseKws.empty()) {
+                std::vector<RE::BGSKeyword*> copiedKws;
+                copiedKws.reserve(baseKws.size());
+                for (auto* kw : baseKws) {
+                    if (!kw) {
+                        continue;
+                    }
+                    const char* kwEdid = kw->GetFormEditorID();
+                    const std::string_view kwSv = kwEdid ? std::string_view(kwEdid) : std::string_view{};
+                    if (kwSv == "TNG_CustomSkin" || kwSv == "TNG_PreSkin") {
+                        continue;
+                    }
+                    if (isChildSkin && kwSv.starts_with("TNG_") &&
+                        kwSv != "TNG_Ignored" && kwSv != "TNG_Excluded") {
+                        continue;
+                    }
+                    copiedKws.push_back(kw);
+                }
+                if (!copiedKws.empty()) {
+                    (void)fixedSkin->AddKeywords(copiedKws);
+                }
+            }
+            for (auto* a : baseSkin->armorAddons) {
+                if (!a) {
+                    continue;
+                }
+                if (a->HasPartOf(Slot::kTail) && !ArmaDirectlyListsRace(a, resolvedRace)) {
+                    continue;
+                }
+                if (isChildSkin && a->HasPartOf(Slot::kModPelvisSecondary)) {
+                    continue;
+                }
+                fixedSkin->armorAddons.push_back(a);
+            }
+            if (isChildSkin) {
+                if (auto* tngIgnoredKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Ignored");
+                    tngIgnoredKw && !fixedSkin->HasKeyword(tngIgnoredKw)) {
+                    fixedSkin->AddKeyword(tngIgnoredKw);
+                }
+            }
+
+            const std::string edid = std::format(
+                "MORWHA_SkinTailFix_{:08X}_{:08X}",
+                baseSkin->GetFormID(),
+                resolvedRace->GetFormID());
+            fixedSkin->SetFormEditorID(edid.c_str());
+            fixedSkin->InitItem();
+
+            MORWHA_LOG_INFO(
+                "HydrateTesNpc: Cloned runtime skin '{}' ({:08X}) from {:08X} for race {:08X} to prioritize direct kTail ARMA over shadowed armorParentRace kTail",
+                edid,
+                fixedSkin->GetFormID(),
+                baseSkin->GetFormID(),
+                resolvedRace->GetFormID());
+
+            std::lock_guard lock(g_runtimeTailFixSkinMutex);
+            auto [it, inserted] = g_runtimeTailFixSkinCache.emplace(cacheKey, fixedSkin);
+            if (inserted) {
+                g_runtimeTailFixSkinSet.insert(fixedSkin);
+            }
+            return it->second;
+        }
+
         void SyncNpcChildSafetyGuards(
             RE::TESNPC* targetNpc,
             bool isChildNpc,
@@ -1266,6 +1420,7 @@ namespace MORWHA::Engine {
         if (prevRace == resolvedRace && prevIsFemale == wantFemale && targetNpc->skin != nullptr &&
             !accessoryCatalog.IsRuntimeChimeraSkin(targetNpc->skin) &&
             !hybridSkinService.IsRuntimeHybridSkinArmor(targetNpc->skin) &&
+            !IsRuntimeTailFixSkin(targetNpc->skin) &&
             !(isChildNpc && HasPelvisSlotOrTngKeyword(targetNpc->skin))) {
             preservedExternalSkin = targetNpc->skin;
         }
@@ -1404,6 +1559,10 @@ namespace MORWHA::Engine {
             if (auto* customSkin = accessoryCatalog.GetOrCreateChimeraSkinArmor(
                     effectiveBaseSkin, resolvedRace, spec.beastTailKind)) {
                 targetNpc->skin = customSkin;
+                targetNpc->farSkin = nullptr;
+            } else if (auto* tailFixedSkin = GetOrCreateRaceSkinWithPreferredDirectTail(
+                           effectiveBaseSkin, resolvedRace)) {
+                targetNpc->skin = tailFixedSkin;
                 targetNpc->farSkin = nullptr;
             } else if (preservedExternalSkin != nullptr) {
                 targetNpc->skin = preservedExternalSkin;

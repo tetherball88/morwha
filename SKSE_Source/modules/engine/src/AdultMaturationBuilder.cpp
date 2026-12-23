@@ -638,22 +638,27 @@ namespace MORWHA::Engine {
         // (then re-run ApplyAgeProfileToSpec so Mature/MiddleAged/Elder wrinkles & silvering apply cleanly).
         // Transfer humanoid skin tints across child -> adult head diffuse brightness differences
         // (e.g. bright RS Children head.dds -> darker adult MaleHead.dds).
-        Foundation::RgbColor maturedSkin = existingChildSpec.skinColor;
+        // When a snouted beast child matures into a humanoid-head custom beast race (e.g. KZ)
+        // with live parental donors available, keep the freshly synthesized parental skin/hair.
         const Core::RaceGroup adultGroup = ResolveRaceGroup(adultTargetRace);
-        if (adultGroup == Core::RaceGroup::Humanoid) {
-            if (auto* childRace = ResolvePluginForm<RE::TESRace>(existingChildSpec.raceRef)) {
-                const float childHeadLuma = ResolveHumanoidHeadDiffuseLuma(childRace, spec.sex);
+        auto* childRaceForContinuity = ResolvePluginForm<RE::TESRace>(existingChildSpec.raceRef);
+        const bool sameRaceGroupAsChild =
+            !childRaceForContinuity || (ResolveRaceGroup(childRaceForContinuity) == adultGroup);
+        if (sameRaceGroupAsChild || (!resolvedDonorA && !resolvedDonorB)) {
+            Foundation::RgbColor maturedSkin = existingChildSpec.skinColor;
+            if (adultGroup == Core::RaceGroup::Humanoid && childRaceForContinuity) {
+                const float childHeadLuma = ResolveHumanoidHeadDiffuseLuma(childRaceForContinuity, spec.sex);
                 const float adultHeadLuma = ResolveHumanoidHeadDiffuseLuma(adultTargetRace, spec.sex);
                 maturedSkin = Core::NormalizeSkinTintForDiffuseLuma(
                     maturedSkin, childHeadLuma, adultHeadLuma);
             }
-        }
-        spec.skinColor = maturedSkin;
-        UpsertSkinToneTintLayer(spec.tintLayers, spec.skinColor);
+            spec.skinColor = maturedSkin;
+            UpsertSkinToneTintLayer(spec.tintLayers, spec.skinColor);
 
-        if (spec.hybridSkinId.empty() || spec.hybridSkinId == existingChildSpec.hybridSkinId) {
-            spec.hairColor = existingChildSpec.hairColor;
-            spec.hairColorFormRef = MatchNearestHairColorFormLocal(faceRelated, spec.hairColor);
+            if (spec.hybridSkinId.empty() || spec.hybridSkinId == existingChildSpec.hybridSkinId) {
+                spec.hairColor = existingChildSpec.hairColor;
+                spec.hairColorFormRef = MatchNearestHairColorFormLocal(faceRelated, spec.hairColor);
+            }
         }
 
         // Pin Khajiit/Argonian child beast markings (especially 0-donor / cross-race index remapping)
@@ -756,34 +761,39 @@ namespace MORWHA::Engine {
 
         // Pin/harmonize observable child skin, hair, height, weight, and eye color onto the adult spec.
         const Core::RaceGroup adultGroup = ResolveRaceGroup(adultTargetRace);
-        Foundation::RgbColor calibratedChildSkin = childProfile.skinColor;
-        if (adultGroup == Core::RaceGroup::Humanoid && childProfile.childRace != nullptr) {
-            const float childHeadLuma = ResolveHumanoidHeadDiffuseLuma(
-                childProfile.childRace, spec.sex, childProfile.rootFaceNpc);
-            const float adultHeadLuma = ResolveHumanoidHeadDiffuseLuma(adultTargetRace, spec.sex);
-            calibratedChildSkin = Core::NormalizeSkinTintForDiffuseLuma(
-                calibratedChildSkin, childHeadLuma, adultHeadLuma);
-        }
-        spec.skinColor = Core::ResolveMaturedSkinColor(
-            calibratedChildSkin,
-            childProfile.skinColorReliable,
-            parentSkinOpt,
-            racialFallbackSkin,
-            seed);
-        UpsertSkinToneTintLayer(spec.tintLayers, spec.skinColor);
-
-        if (spec.hybridSkinId.empty()) {
-            spec.hairColor = Core::ResolveMaturedHairColor(
-                childProfile.hairColor,
-                childProfile.hairColorReliable,
-                parentHairOpt,
-                effectiveAdultAge,
-                seed);
-            if (adultGroup == Core::RaceGroup::Humanoid) {
-                spec.hairColor = Core::SanitizeYouthfulHumanHairTint(
-                    spec.hairColor, Foundation::AgeBracket::YoungAdult, seed);
+        const bool sameRaceGroupAsChild =
+            (childProfile.childRace == nullptr) ||
+            (ResolveRaceGroup(childProfile.childRace) == adultGroup);
+        if (sameRaceGroupAsChild || !hasParents) {
+            Foundation::RgbColor calibratedChildSkin = childProfile.skinColor;
+            if (adultGroup == Core::RaceGroup::Humanoid && childProfile.childRace != nullptr) {
+                const float childHeadLuma = ResolveHumanoidHeadDiffuseLuma(
+                    childProfile.childRace, spec.sex, childProfile.rootFaceNpc);
+                const float adultHeadLuma = ResolveHumanoidHeadDiffuseLuma(adultTargetRace, spec.sex);
+                calibratedChildSkin = Core::NormalizeSkinTintForDiffuseLuma(
+                    calibratedChildSkin, childHeadLuma, adultHeadLuma);
             }
-            spec.hairColorFormRef = MatchNearestHairColorFormLocal(faceRelated, spec.hairColor);
+            spec.skinColor = Core::ResolveMaturedSkinColor(
+                calibratedChildSkin,
+                childProfile.skinColorReliable,
+                parentSkinOpt,
+                racialFallbackSkin,
+                seed);
+            UpsertSkinToneTintLayer(spec.tintLayers, spec.skinColor);
+
+            if (spec.hybridSkinId.empty()) {
+                spec.hairColor = Core::ResolveMaturedHairColor(
+                    childProfile.hairColor,
+                    childProfile.hairColorReliable,
+                    parentHairOpt,
+                    effectiveAdultAge,
+                    seed);
+                if (adultGroup == Core::RaceGroup::Humanoid) {
+                    spec.hairColor = Core::SanitizeYouthfulHumanHairTint(
+                        spec.hairColor, Foundation::AgeBracket::YoungAdult, seed);
+                }
+                spec.hairColorFormRef = MatchNearestHairColorFormLocal(faceRelated, spec.hairColor);
+            }
         }
 
         spec.height = Core::ExtrapolateAdultHeightFromJuvenile(

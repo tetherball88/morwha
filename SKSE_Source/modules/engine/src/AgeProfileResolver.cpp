@@ -36,6 +36,44 @@ namespace MORWHA::Engine {
             return race->GetFormID() & 0x00FFFFFFu;
         }
 
+        [[nodiscard]] std::uint32_t InferSkyrimBaseRaceLocalIdFromDefaultVoice(
+            const RE::TESRace* race,
+            Foundation::Sex targetSex) noexcept {
+            if (!race) {
+                return 0u;
+            }
+            const auto sexIdx = static_cast<std::size_t>(targetSex);
+            if (sexIdx >= RE::SEXES::kTotal) {
+                return 0u;
+            }
+            const auto* defVoice = race->defaultVoiceTypes[sexIdx];
+            if (!defVoice || defVoice->IsDeleted() || (defVoice->GetFormID() & 0xFF000000u) != 0u) {
+                return 0u;
+            }
+            switch (defVoice->GetFormID() & 0x00FFFFFFu) {
+            case 0x013AECu:  // MaleKhajiit
+            case 0x013AEDu:  // FemaleKhajiit
+                return 0x013745u;  // KhajiitRace
+            case 0x013AEEu:  // MaleArgonian
+            case 0x013AEFu:  // FemaleArgonian
+                return 0x013740u;  // ArgonianRace
+            case 0x013AEAu:  // MaleOrc
+            case 0x013AEBu:  // FemaleOrc
+                return 0x013747u;  // OrcRace
+            case 0x013AF0u:  // MaleElfHaughty
+            case 0x013AF1u:  // FemaleElfHaughty
+                return 0x013743u;  // HighElfRace
+            case 0x013AF2u:  // MaleDarkElf
+            case 0x013AF3u:  // FemaleDarkElf
+                return 0x013742u;  // DarkElfRace
+            case 0x013AE6u:  // MaleNord
+            case 0x013AE7u:  // FemaleNord
+                return 0x013746u;  // NordRace
+            default:
+                return 0u;
+            }
+        }
+
         std::mutex& ComplexionCacheMutex() noexcept {
             static auto* s_mutex = new std::mutex();
             return *s_mutex;
@@ -211,10 +249,14 @@ namespace MORWHA::Engine {
 
         if (dataHandler) {
             const std::uint32_t primaryLocalId = ExtractSkyrimBaseLocalId(targetRace);
-            const std::uint32_t morphLocalId =
+            std::uint32_t morphLocalId =
                 (targetRace && effectiveBracket != Foundation::AgeBracket::Child)
                     ? ExtractSkyrimBaseLocalId(targetRace->morphRace)
                     : 0u;
+            if (primaryLocalId == 0u && morphLocalId == 0u &&
+                effectiveBracket != Foundation::AgeBracket::Child) {
+                morphLocalId = InferSkyrimBaseRaceLocalIdFromDefaultVoice(targetRace, targetSex);
+            }
             const auto candidateIds = Core::SelectSkyrimVoicePoolCandidates(
                 primaryLocalId, morphLocalId, targetSex, effectiveBracket);
             for (const std::uint32_t localId : candidateIds) {

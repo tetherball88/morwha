@@ -1071,6 +1071,30 @@ namespace MORWHA::Engine {
         const std::string resolvedStem =
             Core::ResolveAdultAncestryStem(childStem, stemA, stemB, seed);
 
+        auto tryMatchEmbeddedStandardStem = [](std::string_view rawEdid) -> std::string_view {
+            if (rawEdid.empty()) {
+                return {};
+            }
+            std::string low;
+            low.reserve(rawEdid.size());
+            for (const unsigned char ch : rawEdid) {
+                if (std::isalnum(ch)) {
+                    low.push_back(static_cast<char>(std::tolower(ch)));
+                }
+            }
+            if (low.find("khajiit") != std::string::npos) return "Khajiit";
+            if (low.find("argonian") != std::string::npos || low.find("saxhleel") != std::string::npos) return "Argonian";
+            if (low.find("highelf") != std::string::npos || low.find("altmer") != std::string::npos) return "Altmer";
+            if (low.find("darkelf") != std::string::npos || low.find("dunmer") != std::string::npos) return "Dunmer";
+            if (low.find("woodelf") != std::string::npos || low.find("bosmer") != std::string::npos) return "Bosmer";
+            if (low.find("orsimer") != std::string::npos || low.find("orc") != std::string::npos) return "Orsimer";
+            if (low.find("redguard") != std::string::npos) return "Redguard";
+            if (low.find("breton") != std::string::npos) return "Breton";
+            if (low.find("imperial") != std::string::npos) return "Imperial";
+            if (low.find("nord") != std::string::npos) return "Nord";
+            return {};
+        };
+
         auto tryMatchParentRace = [&](const RE::TESRace* parentRace) -> RE::TESRace* {
             if (!parentRace) {
                 return nullptr;
@@ -1084,8 +1108,13 @@ namespace MORWHA::Engine {
                 return unwrapped;
             }
             // Custom playable subraces (which had no dedicated custom child race and grew through
-            // their morphRace's standard child race) match via morphRace stem or beast RaceGroup.
+            // their morphRace's or embedded ancestry's standard child race) match via morphRace
+            // stem, embedded EditorID ancestry stem, or beast RaceGroup.
             if (unwrapped->morphRace && ClassifyAnyRaceStem(unwrapped->morphRace) == resolvedStem) {
+                return unwrapped;
+            }
+            if (const char* edid = unwrapped->GetFormEditorID();
+                edid && tryMatchEmbeddedStandardStem(edid) == resolvedStem) {
                 return unwrapped;
             }
             if (resolvedStem == "Khajiit" && ResolveRaceGroup(unwrapped) == Core::RaceGroup::Khajiit) {
