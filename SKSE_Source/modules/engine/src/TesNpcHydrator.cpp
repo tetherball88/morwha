@@ -954,6 +954,30 @@ namespace MORWHA::Engine {
             }
             std::sort(validBits.begin(), validBits.end());
             validBits.erase(std::unique(validBits.begin(), validBits.end()), validBits.end());
+        } else if (slot == 3u && optionalSecondRace != nullptr && optionalSecondRace != race) {
+            const auto& indexer = HeadPartPoolIndexer::GetSingleton();
+            const bool sharedChargen =
+                IsAllRaceMorphsUnlocked(faceRelated) ||
+                (indexer.SharesHumanoidChargenTri(race) &&
+                 indexer.SharesHumanoidChargenTri(optionalSecondRace));
+            if (sharedChargen) {
+                const auto topoA = indexer.SelectPreferredTopology(race, sex);
+                const auto topoB = indexer.SelectPreferredTopology(optionalSecondRace, sex);
+                const auto* poolA = indexer.GetPool(race, sex, topoA);
+                const auto* poolB = indexer.GetPool(optionalSecondRace, sex, topoB);
+                const bool samePrimaryMouth =
+                    poolA && poolB && poolA->primaryMouth && poolB->primaryMouth &&
+                    poolA->primaryMouth == poolB->primaryMouth;
+                if (samePrimaryMouth) {
+                    const auto* secondFr = ResolveRaceFaceRelatedData(
+                        const_cast<RE::TESRace*>(optionalSecondRace), sex);
+                    const auto extra = ExtractAllowedMorphPresetIndices(
+                        optionalSecondRace, sex, secondFr, slot);
+                    validBits.insert(validBits.end(), extra.begin(), extra.end());
+                    std::sort(validBits.begin(), validBits.end());
+                    validBits.erase(std::unique(validBits.begin(), validBits.end()), validBits.end());
+                }
+            }
         }
         return validBits;
     }

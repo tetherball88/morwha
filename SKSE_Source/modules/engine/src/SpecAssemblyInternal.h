@@ -95,6 +95,7 @@ namespace MORWHA::Engine::Detail {
         Foundation::AgeBracket requestedAgeBracket = Foundation::AgeBracket::Auto,
         bool preferOtherParentEyes = false,
         bool preferOtherParentBrows = false,
-        bool preserveSolvedDiscreteParts = false);
+        bool preserveSolvedDiscreteParts = false,
+        const std::array<float, 4>& lipSculptResidual = {});
 
 }  // namespace MORWHA::Engine::Detail

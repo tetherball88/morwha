@@ -374,18 +374,32 @@ namespace MORWHA::App {
                         }
                     }
                 }
-            } else if (spec.sex == Foundation::Sex::Female) {
-                const float modeScale =
-                    (spec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) ? 1.0f : 0.55f;
-                auto contourDeltas =
-                    Engine::TriProjectorCache::GetSingleton().ComputeSpecAdultFemaleContourDeltas(
-                        primaryRace, spec.sex, activeTopo, spec.seed, modeScale);
-                if (!contourDeltas.empty()) {
+            } else {
+                if (spec.sex == Foundation::Sex::Female) {
+                    const float modeScale =
+                        (spec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) ? 1.0f : 0.55f;
+                    auto contourDeltas =
+                        Engine::TriProjectorCache::GetSingleton().ComputeSpecAdultFemaleContourDeltas(
+                            primaryRace, spec.sex, activeTopo, spec.seed, modeScale);
+                    if (!contourDeltas.empty()) {
+                        if (deltas.empty()) {
+                            deltas = std::move(contourDeltas);
+                        } else if (deltas.size() == contourDeltas.size()) {
+                            for (std::size_t i = 0u; i < deltas.size(); ++i) {
+                                deltas[i] += contourDeltas[i];
+                            }
+                        }
+                    }
+                }
+                auto lipDeltas =
+                    Engine::TriProjectorCache::GetSingleton().ComputeSpecInheritedLipSculptDeltas(
+                        primaryRace, spec.sex, activeTopo, spec.lipSculptResidual);
+                if (!lipDeltas.empty()) {
                     if (deltas.empty()) {
-                        deltas = std::move(contourDeltas);
-                    } else if (deltas.size() == contourDeltas.size()) {
+                        deltas = std::move(lipDeltas);
+                    } else if (deltas.size() == lipDeltas.size()) {
                         for (std::size_t i = 0u; i < deltas.size(); ++i) {
-                            deltas[i] += contourDeltas[i];
+                            deltas[i] += lipDeltas[i];
                         }
                     }
                 }

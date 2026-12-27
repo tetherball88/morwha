@@ -190,6 +190,7 @@ namespace MORWHA::State {
         float height{ 1.0f };
         float weight{ 50.0f };
         Foundation::FaceMorphVector faceMorphs{};
+        std::array<float, 4> lipSculptResidual{};
         Foundation::RgbColor skinColor{ 210, 175, 155 };
         Foundation::RgbColor hairColor{ 72, 50, 36 };
         std::vector<TintLayerSpec> tintLayers{};

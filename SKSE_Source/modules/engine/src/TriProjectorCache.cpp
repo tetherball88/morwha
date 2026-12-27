@@ -1583,7 +1583,8 @@ namespace MORWHA::Engine {
         std::vector<std::int32_t> allowedEyes = effectiveJuvenile
             ? CollectAllowedMorphPresets(morphAllowRace, targetSex, faceRelated, 2u, nullptr, true)
             : ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 2u);
-        const auto allowedMouth = ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 3u);
+        std::vector<std::int32_t> allowedMouth =
+            ExtractAllowedMorphPresetIndices(morphAllowRace, targetSex, faceRelated, 3u);
 
         const RE::TESRace* secondRaceForNoseEyes = nullptr;
         if (!effectiveJuvenile && allowCrossRaceMorphs && !isOneDonorRelative && donorA && donorB &&
@@ -1604,11 +1605,16 @@ namespace MORWHA::Engine {
                     donorA->unwrappedDonorRace, targetSex, frA, 0u, donorB->unwrappedDonorRace, false);
                 auto unionEyes = CollectAllowedMorphPresets(
                     donorA->unwrappedDonorRace, targetSex, frA, 2u, donorB->unwrappedDonorRace, false);
+                auto unionMouth = CollectAllowedMorphPresets(
+                    donorA->unwrappedDonorRace, targetSex, frA, 3u, donorB->unwrappedDonorRace, false);
                 if (!unionNose.empty()) {
                     allowedNose = std::move(unionNose);
                 }
                 if (!unionEyes.empty()) {
                     allowedEyes = std::move(unionEyes);
+                }
+                if (!unionMouth.empty()) {
+                    allowedMouth = std::move(unionMouth);
                 }
             }
         }
@@ -1669,9 +1675,10 @@ namespace MORWHA::Engine {
             out.succeeded = true;
             out.effectiveTier = DonorExtractionTier::Tier2NifProjected;
             out.faceMorphs = proj.faceMorphs;
+            out.lipSculptResidual = proj.lipSculptResidual;
 
             MORWHA_LOG_INFO(
-                "TriProjectorCache: Synthesized 3D->{} target ({:08X}, sex={}) donorOk=({}/{}) res=({:.3f}/{:.3f}) fitErr={:.3f} fitScore={:.3f} parts=({},{},{})",
+                "TriProjectorCache: Synthesized 3D->{} target ({:08X}, sex={}) donorOk=({}/{}) res=({:.3f}/{:.3f}) fitErr={:.3f} fitScore={:.3f} parts=({},{},{}) lipRes=({:.2f},{:.2f},{:.2f},{:.2f})",
                 static_cast<unsigned>(targetTopology),
                 unwrappedTarget->GetFormID(),
                 static_cast<unsigned>(targetSex),
@@ -1683,7 +1690,11 @@ namespace MORWHA::Engine {
                 out.rSquared,
                 proj.faceMorphs.parts[0],
                 proj.faceMorphs.parts[2],
-                proj.faceMorphs.parts[3]);
+                proj.faceMorphs.parts[3],
+                proj.lipSculptResidual[0],
+                proj.lipSculptResidual[1],
+                proj.lipSculptResidual[2],
+                proj.lipSculptResidual[3]);
         } else {
             MORWHA_LOG_WARN(
                 "TriProjectorCache: 3D->target projection fell back (fitErr={:.3f}, donorOk=({}/{}))",
@@ -1904,6 +1915,39 @@ namespace MORWHA::Engine {
         }
         return Core::BuildAdultFemaleMandibleContourDeltas(
             canonTarget->chargenTri, seed, effectiveScale);
+    }
+
+    std::vector<float> TriProjectorCache::ComputeSpecInheritedLipSculptDeltas(
+        RE::TESRace* targetRace,
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology,
+        const std::array<float, 4>& lipSculptResidual) {
+        if (!targetRace || IsEffectiveChildRace(targetRace)) {
+            return {};
+        }
+        const bool anyActive =
+            std::fabs(lipSculptResidual[0]) > 1.0e-4f ||
+            std::fabs(lipSculptResidual[1]) > 1.0e-4f ||
+            std::fabs(lipSculptResidual[2]) > 1.0e-4f ||
+            std::fabs(lipSculptResidual[3]) > 1.0e-4f;
+        if (!anyActive) {
+            return {};
+        }
+        RE::TESRace* unwrappedTarget =
+            UnwrapToPlayableSynthesisRace(targetRace, sex, /*allowChildRace=*/false);
+        if (!unwrappedTarget) {
+            unwrappedTarget = targetRace;
+        }
+        if (IsEffectiveChildRace(unwrappedTarget) ||
+            ResolveRaceGroup(unwrappedTarget) != Core::RaceGroup::Humanoid) {
+            return {};
+        }
+        const CanonicalTriAsset* canonTarget =
+            GetOrBuildCanonicalTriAsset(unwrappedTarget, sex, topology);
+        if (!canonTarget || !canonTarget->rig) {
+            return {};
+        }
+        return Core::BuildInheritedLipSculptDeltas(canonTarget->rig, lipSculptResidual);
     }
 
 }  // namespace MORWHA::Engine

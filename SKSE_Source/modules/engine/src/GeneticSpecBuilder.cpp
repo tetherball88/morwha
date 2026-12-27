@@ -436,7 +436,8 @@ namespace MORWHA::Engine {
             Foundation::AgeBracket requestedAgeBracket,
             bool preferOtherParentEyes,
             bool preferOtherParentBrows,
-            bool preserveSolvedDiscreteParts) {
+            bool preserveSolvedDiscreteParts,
+            const std::array<float, 4>& lipSculptResidual) {
             const auto tAssembleStart = std::chrono::steady_clock::now();
             double orbitalMs = 0.0;
             double childDefaultsMs = 0.0;
@@ -469,6 +470,7 @@ namespace MORWHA::Engine {
                 }
             } else {
                 spec.faceMorphs = faceMorphs;
+                spec.lipSculptResidual = isChildSpec ? std::array<float, 4>{} : lipSculptResidual;
                 if (presetNpc && presetNpc->faceData) {
                     for (const std::size_t slot : { std::size_t{ 0 }, std::size_t{ 2 }, std::size_t{ 3 } }) {
                         if (spec.faceMorphs.parts[slot] == Foundation::kUnusedFacePartPreset &&
@@ -492,7 +494,7 @@ namespace MORWHA::Engine {
                     const auto allowedEyesForTarget = CollectAllowedMorphPresets(
                         targetRace, targetSex, faceRelated, 2u, effectiveSecondRace, allowSharedTriForSanitize);
                     const auto allowedMouthForTarget = CollectAllowedMorphPresets(
-                        targetRace, targetSex, faceRelated, 3u, nullptr, false);
+                        targetRace, targetSex, faceRelated, 3u, effectiveSecondRace, false);
                     const auto tOrbStart = std::chrono::steady_clock::now();
                     if (!preserveSolvedDiscreteParts &&
                         (donorMode == Foundation::DonorMode::ZeroDonorProcedural ||
@@ -1239,6 +1241,7 @@ namespace MORWHA::Engine {
 
         auto synthesizedMorphs = Core::SynthesizeZeroDonorMorphs(
             sex, anchorCtx.anchorMorphs, zeroNoise, isJuvenile, juvenileRigKind);
+        std::array<float, 4> lipSculptResidual{};
         bool solved3dProceduralDonors = false;
         if (!isJuvenile && hasDynamicChildTri) {
             const auto donorPair = SelectProceduralDonorPairForRace(race, sex, seed, excludeBaseNpc);
@@ -1274,6 +1277,7 @@ namespace MORWHA::Engine {
                             /*isJuvenileTarget=*/false);
                     if (synth3d.succeeded) {
                         synthesizedMorphs = synth3d.faceMorphs;
+                        lipSculptResidual = synth3d.lipSculptResidual;
                         Core::ApplyProceduralAdultMorphGuardrails(synthesizedMorphs, sex);
                         solved3dProceduralDonors = true;
                         MORWHA_LOG_INFO(
@@ -1324,7 +1328,8 @@ namespace MORWHA::Engine {
             requestedAgeBracket,
             /*preferOtherParentEyes=*/false,
             /*preferOtherParentBrows=*/false,
-            /*preserveSolvedDiscreteParts=*/solved3dProceduralDonors);
+            /*preserveSolvedDiscreteParts=*/solved3dProceduralDonors,
+            lipSculptResidual);
     }
 
     std::optional<State::DynamicNpcSpec> BuildOneDonorRelativeSpec(
@@ -1398,6 +1403,7 @@ namespace MORWHA::Engine {
 
         std::optional<Core::EyeTarget> targetIris;
         bool inheritedDarkSclera = false;
+        std::array<float, 4> lipSculptResidual{};
         if (recombined.crossCompatibleDonors && donorA.geometryBundle.has3dGeometry &&
             canRun3dProjector) {
             const auto morphNoise = Detail::SampleContinuousMorphNoise(rng);
@@ -1416,6 +1422,7 @@ namespace MORWHA::Engine {
                 isJuvenile);
             if (synth3d.succeeded) {
                 recombined.faceMorphs = synth3d.faceMorphs;
+                lipSculptResidual = synth3d.lipSculptResidual;
             }
         }
         if (recombined.crossCompatibleDonors) {
@@ -1454,7 +1461,11 @@ namespace MORWHA::Engine {
             inheritedDarkSclera,
             &donorA,
             nullptr,
-            requestedAgeBracket);
+            requestedAgeBracket,
+            /*preferOtherParentEyes=*/false,
+            /*preferOtherParentBrows=*/false,
+            /*preserveSolvedDiscreteParts=*/false,
+            lipSculptResidual);
     }
 
     std::optional<State::DynamicNpcSpec> BuildTwoDonorOffspringSpec(
@@ -1525,6 +1536,7 @@ namespace MORWHA::Engine {
             poolIndexer.SharesHumanoidChargenTri(otherCheckBio);
 
         Core::RecombinedPhenotype recombined{};
+        std::array<float, 4> lipSculptResidual{};
         std::optional<Core::EyeTarget> targetIris;
         bool inheritedDarkSclera = false;
         bool preferOtherParentEyes = false;
@@ -1633,6 +1645,7 @@ namespace MORWHA::Engine {
                     isJuvenile);
                 if (synth3d.succeeded) {
                     recombined.faceMorphs = synth3d.faceMorphs;
+                    lipSculptResidual = synth3d.lipSculptResidual;
                 }
             } else if (canRun3dProjector && activeDonor.geometryBundle.has3dGeometry) {
                 const auto synth3d = TriProjectorCache::GetSingleton().SynthesizeTargetMorphsFromDonors3d(
@@ -1650,6 +1663,7 @@ namespace MORWHA::Engine {
                     isJuvenile);
                 if (synth3d.succeeded) {
                     recombined.faceMorphs = synth3d.faceMorphs;
+                    lipSculptResidual = synth3d.lipSculptResidual;
                 }
             }
 
@@ -1719,7 +1733,9 @@ namespace MORWHA::Engine {
             secondaryBeastDonor,
             requestedAgeBracket,
             preferOtherParentEyes,
-            preferOtherParentBrows);
+            preferOtherParentBrows,
+            /*preserveSolvedDiscreteParts=*/false,
+            lipSculptResidual);
         if (builtSpec) {
             RE::TESRace* bioA = donorA.geometryBundle.unwrappedDonorRace
                                     ? donorA.geometryBundle.unwrappedDonorRace

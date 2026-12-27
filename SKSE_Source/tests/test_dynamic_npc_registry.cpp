@@ -237,13 +237,24 @@ MORWHA_TEST(DynamicNpcRegistry, Tier2AccessoryFieldsAndManifestParsing) {
     MORWHA_REQUIRE(ValidateDynamicNpcSpec(tier2Spec, &err));
 
     const DynamicNpcSpec defaultSpec = MakeValidSpec("mortal_vanilla_default", "Lydia-Daughter");
-    const std::vector<DynamicNpcSpec> specs{ tier2Spec, defaultSpec };
+    DynamicNpcSpec sculptedLipSpec = MakeValidSpec("mortal_sculpted_lips", "Saadia-Daughter");
+    sculptedLipSpec.lipSculptResidual = { 0.32f, 0.28f, 0.22f, 0.0f };
+    const std::vector<DynamicNpcSpec> specs{ tier2Spec, defaultSpec, sculptedLipSpec };
     const std::string json = SerializeRegistryJson(specs);
+    MORWHA_CHECK(json.find("\"lipSculptResidual\"") != std::string::npos);
     std::vector<DynamicNpcSpec> parsed;
     MORWHA_REQUIRE(ParseRegistryJson(json, parsed, &err));
-    MORWHA_REQUIRE_EQ(parsed.size(), std::size_t{ 2u });
+    MORWHA_REQUIRE_EQ(parsed.size(), std::size_t{ 3u });
     MORWHA_CHECK(parsed[0] == tier2Spec);
     MORWHA_CHECK(parsed[1] == defaultSpec);
+    MORWHA_CHECK(parsed[2] == sculptedLipSpec);
+
+    const std::string defaultOnlyJson = SerializeRegistryJson(std::span<const DynamicNpcSpec>(&defaultSpec, 1u));
+    MORWHA_CHECK(defaultOnlyJson.find("\"lipSculptResidual\"") == std::string::npos);
+
+    DynamicNpcSpec badLipSculpt = sculptedLipSpec;
+    badLipSculpt.lipSculptResidual[0] = 2.5f;
+    MORWHA_CHECK(!ValidateDynamicNpcSpec(badLipSculpt, &err));
 
     DynamicNpcSpec badTail = tier2Spec;
     badTail.beastTailKind = static_cast<BeastTailKind>(99);

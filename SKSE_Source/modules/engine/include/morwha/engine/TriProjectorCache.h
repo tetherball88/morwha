@@ -50,6 +50,7 @@ namespace MORWHA::Engine {
         bool succeeded{ false };
         DonorExtractionTier effectiveTier{ DonorExtractionTier::Tier3SeededAnchor };
         Foundation::FaceMorphVector faceMorphs{};
+        std::array<float, 4> lipSculptResidual{};
         float projectedRmse{ 0.0f };
         float rSquared{ 0.0f };
         float skullResidualA{ 0.0f };
@@ -264,6 +265,12 @@ namespace MORWHA::Engine {
             Foundation::TopologyPool topology,
             Foundation::Seed64 seed,
             float donorModeScale = 1.0f);
+
+        [[nodiscard]] std::vector<float> ComputeSpecInheritedLipSculptDeltas(
+            RE::TESRace* targetRace,
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology,
+            const std::array<float, 4>& lipSculptResidual);
 
     private:
         struct CanonicalTriAsset {

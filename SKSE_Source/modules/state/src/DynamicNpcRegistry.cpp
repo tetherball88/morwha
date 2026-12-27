@@ -370,6 +370,17 @@ namespace MORWHA::State {
                     return false;
                 }
             }
+            if (const auto it = obj->find("lipSculptResidual"); it != obj->end() && !it->second.IsNull()) {
+                const auto* arr = it->second.AsArray();
+                if (!arr || arr->size() != out.lipSculptResidual.size()) {
+                    return SetError(outError, "'lipSculptResidual' must be an array of 4 floats");
+                }
+                for (std::size_t i = 0; i < out.lipSculptResidual.size(); ++i) {
+                    if (!Detail::ParseFloatFromJson((*arr)[i], out.lipSculptResidual[i], "lipSculptResidual", outError)) {
+                        return false;
+                    }
+                }
+            }
 
             if (!ParseRgbColor(*skinVal, out.skinColor, "skinColor", outError) ||
                 !ParseRgbColor(*hairVal, out.hairColor, "hairColor", outError)) {
@@ -738,6 +749,12 @@ namespace MORWHA::State {
                 return SetError(outError, std::format("faceMorphs.morphs[{}] out of bounds", i));
             }
         }
+        for (std::size_t i = 0; i < spec.lipSculptResidual.size(); ++i) {
+            const float r = spec.lipSculptResidual[i];
+            if (!std::isfinite(r) || r < -1.0f || r > 1.0f) {
+                return SetError(outError, std::format("lipSculptResidual[{}] out of bounds", i));
+            }
+        }
         if (spec.tintLayers.size() > kMaxTintLayersPerNpc) {
             return SetError(outError, "tintLayers exceeds max limit");
         }
@@ -850,7 +867,23 @@ namespace MORWHA::State {
                 }
                 out.append(std::to_string(spec.faceMorphs.parts[pIdx]));
             }
-            out.append("]\n      },\n      \"skinColor\": ");
+            out.append("]\n      }");
+            const bool hasLipSculpt =
+                std::fabs(spec.lipSculptResidual[0]) > 1.0e-4f ||
+                std::fabs(spec.lipSculptResidual[1]) > 1.0e-4f ||
+                std::fabs(spec.lipSculptResidual[2]) > 1.0e-4f ||
+                std::fabs(spec.lipSculptResidual[3]) > 1.0e-4f;
+            if (hasLipSculpt) {
+                out.append(",\n      \"lipSculptResidual\": [");
+                for (std::size_t lIdx = 0; lIdx < spec.lipSculptResidual.size(); ++lIdx) {
+                    if (lIdx > 0u) {
+                        out.push_back(',');
+                    }
+                    AppendJsonFloat(out, spec.lipSculptResidual[lIdx]);
+                }
+                out.push_back(']');
+            }
+            out.append(",\n      \"skinColor\": ");
             AppendRgbJson(out, spec.skinColor);
             out.append(",\n      \"hairColor\": ");
             AppendRgbJson(out, spec.hairColor);

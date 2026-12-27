@@ -448,6 +448,7 @@ namespace MORWHA::Core {
     struct MeshProjectionOutput {
         bool succeeded{ false };
         Foundation::FaceMorphVector faceMorphs{};
+        std::array<float, 4> lipSculptResidual{};
         float fitError{ 0.0f };
         float fitScore{ 0.0f };
         float donorAResidual{ 0.0f };
@@ -703,6 +704,10 @@ namespace MORWHA::Core {
         const OpaqueTriAsset* headChargenTri,
         Foundation::Seed64 seed,
         float contourScale = 1.0f);
+
+    [[nodiscard]] std::vector<float> BuildInheritedLipSculptDeltas(
+        const OpaqueRaceRig* targetRig,
+        const std::array<float, 4>& lipSculptResidual);
 
     // --- Eye Sampling & Pool Selection ---
     [[nodiscard]] EyeSample AnalyzeEyeMipmaps(

@@ -385,6 +385,7 @@ namespace MORWHA::State {
             target.faceMorphs.morphs[13] = candidate.faceMorphs.morphs[13];
             target.faceMorphs.parts[static_cast<std::size_t>(Foundation::FacePartSlot::Mouth)] =
                 candidate.faceMorphs.parts[static_cast<std::size_t>(Foundation::FacePartSlot::Mouth)];
+            target.lipSculptResidual = candidate.lipSculptResidual;
         }
         if (HasRerollPart(mask, RerollPartBit::Chin)) {
             target.faceMorphs.morphs[14] = candidate.faceMorphs.morphs[14];
