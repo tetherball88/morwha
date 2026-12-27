@@ -8,6 +8,7 @@ Complete reference for the in-game Skyrim Special Edition / Anniversary Edition 
 
 - **Adult Spawn & Admin Command**: `morwha_spawn` (short alias **`mspawn`**)
 - **Young Child Spawn Command**: `morwha_kid` (short alias **`mkid`**) — mirrors `mspawn` (`0-donor`, `rel`, `child`/`offspring`, `<RaceARaceB>` 3M+3F 6-child batch, `status`, `help`) pinned to `AgeBracket::Child` (`RACE_DATA::Flag::kChild`). `mspawn reroll`, `mspawn list`, and `mspawn diag` work seamlessly on both adult and young-child MORWHA mortals.
+- **In-Game Sanity & Setup Verification Command**: `morwha_sanity` (short alias **`mwsanity`**) — runs automated adult, chimera, multi-setup child (`Vanilla` / `Simple+TK` / `RS Children` / `RS+HPH` / `Kidmer` / `BeastHHBB`), C-API/partial-reroll/`GrowUp`, and Save/Reload persistence verification dumps for `tools/ingame_sanity/verify-morwha-sanity.ps1` (see [INGAME_SANITY_TEST_SUITE.md](INGAME_SANITY_TEST_SUITE.md)).
 - **Case Sensitivity**: Case-insensitive across all subcommands, sex/race/boolean tokens, and hex FormIDs.
 - **Argument Limit**: Skyrim's `SCRIPT_FUNCTION` binding accepts up to **6 string arguments** (`arg1`–`arg6`). Enclose multi-word names in quotes (`"Bjorn Iron-Jaw"` or `'Bjorn Iron-Jaw'`) so they count as a single argument.
 - **Session Availability**:

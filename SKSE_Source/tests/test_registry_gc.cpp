@@ -211,3 +211,42 @@ MORWHA_TEST(RegistryGarbageCollector, CommitPromotionAndTransitiveLineageRetenti
     MORWHA_CHECK_EQ(plan.survivingSpecs[2].slotKey, "saved_child");
     MORWHA_CHECK_EQ(plan.survivingSpecs[3].slotKey, "unsaved_session_alive");
 }
+
+MORWHA_TEST(RegistryGarbageCollector, PrefixedSanityPurgePreservesUserSpecsAndTransitiveDonors) {
+    std::vector<DynamicNpcSpec> specs = {
+        MakeMinimalSpec("user_uncommitted_abandoned", false),
+        MakeMinimalSpec("user_committed_old", true),
+        MakeMinimalSpec("sanity_s1_uncommitted_dead", false),
+        MakeMinimalSpec("sanity_s5_donor_for_user", false),
+        MakeMinimalSpec("user_child_of_sanity", false, "sanity_s5_donor_for_user"),
+        MakeMinimalSpec("sanity_s5_saved_in_other_save", true),
+        MakeMinimalSpec("sanity_s5_committed_unreferenced", true),
+    };
+
+    const std::unordered_set<std::string> activeSession{ "user_child_of_sanity" };
+    const std::unordered_set<std::string> coSaveKeys{ "sanity_s5_saved_in_other_save" };
+
+    // Empty prefix is a strict fail-safe no-op.
+    const auto emptyPlan = MORWHA::State::PlanPrefixedSlotPurge(
+        specs, "", activeSession, coSaveKeys, /*allowPruneCommitted=*/true);
+    MORWHA_CHECK_EQ(emptyPlan.TotalPrunedCount(), 0u);
+    MORWHA_CHECK_EQ(emptyPlan.survivingSpecs.size(), specs.size());
+
+    // Prefixed purge drops only unreferenced 'sanity_*' specs while leaving all non-prefixed
+    // user specs (even uncommitted unreferenced ones) and transitive donors intact.
+    const auto plan = MORWHA::State::PlanPrefixedSlotPurge(
+        specs, "sanity_", activeSession, coSaveKeys, /*allowPruneCommitted=*/true);
+    MORWHA_CHECK_EQ(
+        plan.prunedUncommittedKeys,
+        std::vector<std::string>{ "sanity_s1_uncommitted_dead" });
+    MORWHA_CHECK_EQ(
+        plan.prunedCommittedKeys,
+        std::vector<std::string>{ "sanity_s5_committed_unreferenced" });
+    MORWHA_REQUIRE_EQ(plan.survivingSpecs.size(), 5u);
+
+    // Disallowing committed pruning preserves committed unreferenced 'sanity_*' specs.
+    const auto safePlan = MORWHA::State::PlanPrefixedSlotPurge(
+        specs, "sanity_", activeSession, coSaveKeys, /*allowPruneCommitted=*/false);
+    MORWHA_CHECK_EQ(safePlan.prunedCommittedKeys.size(), 0u);
+    MORWHA_CHECK_EQ(safePlan.prunedUncommittedKeys.size(), 1u);
+}

@@ -19,6 +19,106 @@ namespace MORWHA::App {
         }));
     }
 
+    std::vector<State::DynamicNpcSpec> SynthesisCoordinator::GetRegisteredSpecsSnapshot() const {
+        std::lock_guard lock(registryMutex_);
+        return specs_;
+    }
+
+    std::size_t SynthesisCoordinator::PurgePrefixedSpecs(
+        std::string_view slotKeyPrefix,
+        bool includeCrossSaveScan) {
+        if (slotKeyPrefix.empty() || registryCorrupt_.load(std::memory_order_acquire)) {
+            return 0u;
+        }
+
+        const auto activeLinks = Serialization::GetActiveLinksSnapshot();
+        std::unordered_set<std::string> activeSessionKeys;
+        activeSessionKeys.reserve(activeLinks.size());
+        for (const auto& link : activeLinks) {
+            if (!link.slotKey.empty()) {
+                activeSessionKeys.insert(link.slotKey);
+            }
+        }
+
+        const auto candidateSaveDirs = includeCrossSaveScan
+                                           ? Serialization::ResolveActiveSaveDirectories()
+                                           : std::vector<std::filesystem::path>{};
+
+        std::unordered_set<std::string> unregisteredSyncKeys;
+        std::size_t prunedTotal = 0u;
+        std::size_t releasedDpfCount = 0u;
+        {
+            std::lock_guard lock(registryMutex_);
+            State::SaveDirectoryScanResult scan{};
+            bool allowPruneCommitted = false;
+            if (includeCrossSaveScan) {
+                scan = State::ScanSaveDirectoriesForSlotKeys(
+                    candidateSaveDirs, /*requireCompanionEss=*/true);
+                allowPruneCommitted = scan.canPruneCommitted;
+            }
+
+            auto plan = State::PlanPrefixedSlotPurge(
+                specs_,
+                slotKeyPrefix,
+                activeSessionKeys,
+                scan.referencedSlotKeys,
+                allowPruneCommitted);
+            if (plan.TotalPrunedCount() == 0u) {
+                return 0u;
+            }
+
+            std::string saveErr;
+            if (!State::SaveRegistryAtomic(State::kDefaultRegistryPath, plan.survivingSpecs, &saveErr)) {
+                MORWHA_LOG_ERROR(
+                    "PurgePrefixedSpecs: Failed saving '{}' ({}); aborting prefixed purge for '{}'",
+                    State::kDefaultRegistryPath,
+                    saveErr,
+                    slotKeyPrefix);
+                return 0u;
+            }
+
+            specs_ = std::move(plan.survivingSpecs);
+            if (specs_.empty()) {
+                nextSlotIndex_ = 1u;
+            }
+            prunedTotal = plan.TotalPrunedCount();
+
+            auto& dpf = Engine::DpfClient::GetSingleton();
+            if (dpf.IsDpfAvailable()) {
+                for (const auto& key : plan.prunedUncommittedKeys) {
+                    if (dpf.ReleaseNpcSlot(key)) {
+                        ++releasedDpfCount;
+                    }
+                }
+                for (const auto& key : plan.prunedCommittedKeys) {
+                    if (dpf.ReleaseNpcSlot(key)) {
+                        ++releasedDpfCount;
+                    }
+                }
+            }
+
+            unregisteredSyncKeys.insert(
+                plan.prunedUncommittedKeys.begin(), plan.prunedUncommittedKeys.end());
+            unregisteredSyncKeys.insert(
+                plan.prunedCommittedKeys.begin(), plan.prunedCommittedKeys.end());
+            std::erase_if(hydratedNpcToSlotKey_, [&](const auto& kv) {
+                return unregisteredSyncKeys.contains(kv.second);
+            });
+        }
+
+        if (!unregisteredSyncKeys.empty()) {
+            Engine::Mortal3dSyncService::GetSingleton().UnregisterHydratedNpcsBySlotKeys(
+                unregisteredSyncKeys);
+        }
+
+        MORWHA_LOG_INFO(
+            "PurgePrefixedSpecs: Purged {} '{}' spec(s) (released {} DPF slot(s))",
+            prunedTotal,
+            slotKeyPrefix,
+            releasedDpfCount);
+        return prunedTotal;
+    }
+
     void SynthesisCoordinator::OnGameSaved(std::span<const State::SpawnedMortalLink> savedLinks) noexcept {
         if (registryCorrupt_.load(std::memory_order_acquire) || savedLinks.empty()) {
             return;

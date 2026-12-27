@@ -486,4 +486,47 @@ namespace MORWHA::State {
         return plan;
     }
 
+    GarbageCollectionPlan PlanPrefixedSlotPurge(
+        std::span<const DynamicNpcSpec> specs,
+        std::string_view slotKeyPrefix,
+        const std::unordered_set<std::string>& activeSessionKeys,
+        const std::unordered_set<std::string>& savedCoSaveKeys,
+        bool allowPruneCommitted) {
+        GarbageCollectionPlan plan{};
+        plan.survivingSpecs.reserve(specs.size());
+
+        if (slotKeyPrefix.empty()) {
+            plan.survivingSpecs.assign(specs.begin(), specs.end());
+            return plan;
+        }
+
+        const auto keepUncommitted = ExpandTransitiveDonorSlotKeys(specs, activeSessionKeys);
+
+        std::unordered_set<std::string> committedRoots = activeSessionKeys;
+        committedRoots.insert(savedCoSaveKeys.begin(), savedCoSaveKeys.end());
+        const auto keepCommitted = ExpandTransitiveDonorSlotKeys(specs, committedRoots);
+
+        for (const auto& spec : specs) {
+            if (!spec.slotKey.starts_with(slotKeyPrefix)) {
+                plan.survivingSpecs.push_back(spec);
+                continue;
+            }
+            if (!spec.committed) {
+                if (!keepUncommitted.contains(spec.slotKey)) {
+                    plan.prunedUncommittedKeys.push_back(spec.slotKey);
+                } else {
+                    plan.survivingSpecs.push_back(spec);
+                }
+            } else {
+                if (allowPruneCommitted && !keepCommitted.contains(spec.slotKey)) {
+                    plan.prunedCommittedKeys.push_back(spec.slotKey);
+                } else {
+                    plan.survivingSpecs.push_back(spec);
+                }
+            }
+        }
+
+        return plan;
+    }
+
 }  // namespace MORWHA::State

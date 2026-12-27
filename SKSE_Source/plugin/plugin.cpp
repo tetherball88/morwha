@@ -4,6 +4,7 @@
 #include "morwha/app/SynthesisCoordinator.h"
 #include "morwha/bridge_papyrus/ConsoleCommands.h"
 #include "morwha/bridge_papyrus/PapyrusInterface.h"
+#include "morwha/bridge_papyrus/SanityConsoleCommand.h"
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/Mortal3dSyncService.h"
 #include "morwha/engine/SkeeOverlayClient.h"
@@ -66,13 +67,15 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse) {
 
                     case SKSE::MessagingInterface::kInputLoaded:
                         MORWHA::Engine::Mortal3dSyncService::GetSingleton().RegisterInputSink();
+                        MORWHA::Bridge::Papyrus::RegisterSanityInputSink();
                         break;
 
                     case SKSE::MessagingInterface::kDataLoaded:
                         coordinator.OnDataLoaded();
                         (void)MORWHA::Bridge::Papyrus::RegisterConsoleCommands();
+                        (void)MORWHA::Bridge::Papyrus::RegisterSanityConsoleCommand();
                         if (auto* console = RE::ConsoleLog::GetSingleton()) {
-                            console->Print("MORWHA: Ready (type 'mspawn' or 'mspawn help')");
+                            console->Print("MORWHA: Ready (type 'mspawn', 'mkid', or 'mwsanity')");
                         }
                         break;
 

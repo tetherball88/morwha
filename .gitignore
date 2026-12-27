@@ -10,7 +10,9 @@ meta.ini
 SkyrimSE.code-workspace
 skyrimse.ppj
 tag-push.bat
-/tools
+/tools/*
+!/tools/ingame_sanity/
+!/tools/ingame_sanity/*
 crash-*.log
 
 build/
@@ -41,4 +43,6 @@ SKSE/Plugins/MORWHA/DynamicNPCRegistry.json
 SKSE/Plugins/MORWHA/DynamicNPCRegistry.json.*
 SKSE/Plugins/MORWHA/GeneratedSkinCache.json
 SKSE/Plugins/MORWHA/GeneratedSkinCache.json.*
+SKSE/Plugins/MORWHA/Diagnostics/
+SKSE/Plugins/MORWHA/dumps/
 Textures/Actors/Character/MORWHA/Generated/

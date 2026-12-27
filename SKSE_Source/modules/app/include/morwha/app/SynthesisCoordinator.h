@@ -54,10 +54,12 @@ namespace MORWHA::App {
         [[nodiscard]] std::string GetVersion() const;
         [[nodiscard]] std::size_t GetRegisteredSpecCount() const;
         [[nodiscard]] std::size_t GetUncommittedSpecCount() const;
+        [[nodiscard]] std::vector<State::DynamicNpcSpec> GetRegisteredSpecsSnapshot() const;
         [[nodiscard]] Engine::SynthesisSettings GetSettings() const;
         void SetSettings(const Engine::SynthesisSettings& settings);
         bool ReloadSettingsFromIni();
         std::size_t PurgeUncommittedSpecs() noexcept;
+        std::size_t PurgePrefixedSpecs(std::string_view slotKeyPrefix, bool includeCrossSaveScan = true);
         GarbageCollectionReport RunGarbageCollection(bool includeCrossSaveScan = true);
 
         [[nodiscard]] MortalSpawnOutcome SpawnMortal(const MortalSpawnRequest& request);

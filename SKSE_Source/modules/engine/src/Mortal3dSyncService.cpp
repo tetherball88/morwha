@@ -498,6 +498,16 @@ namespace MORWHA::Engine {
         return it->second;
     }
 
+    bool Mortal3dSyncService::HasPendingActorSync(RE::FormID actorFormId) const noexcept {
+        if (actorFormId == 0u || !hasPending_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        std::lock_guard lock(mutex_);
+        return std::ranges::any_of(pendingActors_, [&](const PendingActorSync& item) {
+            return item.actorFormId == actorFormId;
+        });
+    }
+
     bool Mortal3dSyncService::QueueActor3dSync(
         RE::Actor* actor,
         bool followupArmorPasses,

@@ -11,6 +11,7 @@ Project-wide engineering rules for the **M.O.R.W.H.A** SKSE64 runtime NPC synthe
 - **Build & Test Command**:
   `powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/morwha-build-and-test/scripts/build-and-test.ps1" -Target all`
   (add `-Reconfigure` after modifying `CMakeLists.txt`; use `-Target tests` for fast headless unit test runs).
+- **In-Game Sanity & Multi-Setup Verification**: Use `morwha_sanity` (`mwsanity`) in-game and `tools/ingame_sanity/verify-morwha-sanity.ps1` offline across Vanilla/TK/RS Children, HPH, and Chimera setups (see [docs/INGAME_SANITY_TEST_SUITE.md](docs/INGAME_SANITY_TEST_SUITE.md)).
 - **Locked Target DLL (`SkyrimSE.exe` Open)**: If Skyrim is open, `SKSE/Plugins/MORWHA.dll` is locked by Windows and only the `POST_BUILD` copy fails after `SKSE_Source/build/release/Release/MORWHA.dll` links cleanly. Treat compilation as succeeded.
 
 ---

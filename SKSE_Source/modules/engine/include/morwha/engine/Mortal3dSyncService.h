@@ -53,6 +53,10 @@ namespace MORWHA::Engine {
         void UnregisterHydratedNpcsBySlotKeys(const std::unordered_set<std::string>& slotKeys);
 
         [[nodiscard]] std::optional<HydratedVisualEntry> LookupEntry(RE::FormID baseNpcFormId) const;
+        [[nodiscard]] bool HasAnyPendingSync() const noexcept {
+            return hasPending_.load(std::memory_order_acquire);
+        }
+        [[nodiscard]] bool HasPendingActorSync(RE::FormID actorFormId) const noexcept;
 
         bool QueueActor3dSync(
             RE::Actor* actor,

@@ -148,6 +148,7 @@ add_library(morwha_engine OBJECT
     modules/engine/src/Mortal3dSyncService.cpp
     modules/engine/src/MortalSpawner.cpp
     modules/engine/src/PartialRerollApplier.cpp
+    modules/engine/src/SanityEngineProbe.cpp
     modules/engine/src/SkeeOverlayClient.cpp
     modules/engine/src/SkseSerializationCallbacks.cpp
     modules/engine/src/TesNpcHydrator.cpp
@@ -190,11 +191,14 @@ add_library(morwha_bridge_papyrus OBJECT
     modules/bridge_papyrus/src/ConsoleKidCommands.cpp
     modules/bridge_papyrus/src/ConsoleRacePairSpawner.cpp
     modules/bridge_papyrus/src/PapyrusInterface.cpp
+    modules/bridge_papyrus/src/SanityConsoleCommand.cpp
+    modules/bridge_papyrus/src/SanityScenarioRunner.cpp
 )
 target_compile_features(morwha_bridge_papyrus PUBLIC cxx_std_23)
 target_include_directories(morwha_bridge_papyrus
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/modules/bridge_papyrus/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/modules/bridge_papyrus/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/modules/bridge_c_api/include
 )
 target_link_libraries(morwha_bridge_papyrus PRIVATE morwha_app morwha_engine)
 target_precompile_headers(morwha_bridge_papyrus REUSE_FROM morwha_pch_engine)

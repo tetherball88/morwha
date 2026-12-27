@@ -77,4 +77,14 @@ namespace MORWHA::State {
         bool pruneUncommitted,
         bool pruneUnreferencedCommitted);
 
+    /// Purges specs whose slotKey starts with slotKeyPrefix (when non-empty) unless protected
+    /// transitively by activeSessionKeys or (for committed specs) savedCoSaveKeys.
+    /// Non-prefixed user specs (both committed and uncommitted) always survive untouched.
+    [[nodiscard]] GarbageCollectionPlan PlanPrefixedSlotPurge(
+        std::span<const DynamicNpcSpec> specs,
+        std::string_view slotKeyPrefix,
+        const std::unordered_set<std::string>& activeSessionKeys,
+        const std::unordered_set<std::string>& savedCoSaveKeys,
+        bool allowPruneCommitted);
+
 }  // namespace MORWHA::State
