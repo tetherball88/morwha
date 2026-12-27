@@ -1,7 +1,6 @@
 #pragma once
 
 #include "morwha/foundation/DomainTypes.h"
-#include "morwha/foundation/StrongIds.h"
 #include "morwha/state/SessionEpoch.h"
 
 #include <atomic>
@@ -55,7 +54,11 @@ namespace MORWHA::Engine {
 
         [[nodiscard]] std::optional<HydratedVisualEntry> LookupEntry(RE::FormID baseNpcFormId) const;
 
-        bool QueueActor3dSync(RE::Actor* actor, bool followupArmorPasses = false);
+        bool QueueActor3dSync(
+            RE::Actor* actor,
+            bool followupArmorPasses = false,
+            bool reset3dOnFirstLoad = false,
+            const void* staleRoot3D = nullptr);
         void CancelActor3dSync(RE::FormID actorFormId) noexcept;
 
         RE::BSEventNotifyControl ProcessEvent(
@@ -82,6 +85,8 @@ namespace MORWHA::Engine {
             std::uint32_t retriesRemaining{ 100 };
             std::uint8_t followupPassesRemaining{ 0 };
             bool quietFollowupPass{ false };
+            bool reset3dOnFirstLoad{ false };
+            const void* staleRoot3D{ nullptr };
         };
 
         Mortal3dSyncService() = default;

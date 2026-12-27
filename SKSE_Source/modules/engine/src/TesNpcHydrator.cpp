@@ -423,11 +423,32 @@ namespace MORWHA::Engine {
         if (!targetNpc) {
             return;
         }
-        // Overwrite without dereferencing potentially-freed 0xFFxxxxxx pointers after Revert.
-        targetNpc->skin = nullptr;
+        auto* dataHandler = RE::TESDataHandler::GetSingleton();
+        auto isLiveStaticArmor = [&](const RE::TESObjectARMO* cand) noexcept {
+            if (!cand || !dataHandler) {
+                return false;
+            }
+            const auto& armors = dataHandler->GetFormArray<RE::TESObjectARMO>();
+            return std::ranges::find(armors, cand) != armors.end() && !cand->IsDynamicForm();
+        };
+        auto isLiveStaticTxst = [&](const RE::BGSTextureSet* cand) noexcept {
+            if (!cand || !dataHandler) {
+                return false;
+            }
+            const auto& txsts = dataHandler->GetFormArray<RE::BGSTextureSet>();
+            return std::ranges::find(txsts, cand) != txsts.end() && !cand->IsDynamicForm();
+        };
+
+        // Scrub any transient 0xFFxxxxxx pointers without dereferencing them while preserving
+        // static 0x00..0xFE SPID / RSV / SkyPatcher body skins across mid-session save reloads.
+        if (targetNpc->skin != nullptr && !isLiveStaticArmor(targetNpc->skin)) {
+            targetNpc->skin = nullptr;
+        }
         targetNpc->farSkin = nullptr;
         targetNpc->faceNPC = nullptr;
-        if (targetNpc->headRelatedData != nullptr) {
+        if (targetNpc->headRelatedData != nullptr &&
+            targetNpc->headRelatedData->faceDetails != nullptr &&
+            !isLiveStaticTxst(targetNpc->headRelatedData->faceDetails)) {
             targetNpc->headRelatedData->faceDetails = nullptr;
         }
         if (targetNpc->headParts != nullptr) {
@@ -1592,10 +1613,29 @@ namespace MORWHA::Engine {
         if (!isChildNpc && voice != nullptr) {
             if (const auto* vtFile = voice->GetFile(0);
                 vtFile &&
-                HeadPartPoolIndexer::EqualsCaseInsensitive(vtFile->GetFilename(), "Skyrim.esm") &&
-                (voice->GetLocalFormID() == kMaleChildVoiceFormId ||
-                 voice->GetLocalFormID() == kFemaleChildVoiceFormId)) {
-                voice = nullptr;
+                HeadPartPoolIndexer::EqualsCaseInsensitive(vtFile->GetFilename(), "Skyrim.esm")) {
+                const std::uint32_t vtLocal = voice->GetLocalFormID();
+                if (vtLocal == kMaleChildVoiceFormId || vtLocal == kFemaleChildVoiceFormId) {
+                    voice = nullptr;
+                } else if (vtLocal == 0x013AD2u || vtLocal == 0x013AD3u ||
+                           vtLocal == 0x013ADCu || vtLocal == 0x013ADDu) {
+                    const auto raceGroup = ResolveRaceGroup(resolvedRace);
+                    bool usesRacialBeastVoice =
+                        (raceGroup == Core::RaceGroup::Khajiit ||
+                         raceGroup == Core::RaceGroup::Argonian);
+                    if (!usesRacialBeastVoice && sexIdx < RE::SEXES::kTotal) {
+                        if (const auto* defVt = resolvedRace->defaultVoiceTypes[sexIdx];
+                            defVt && defVt->GetFile(0) &&
+                            HeadPartPoolIndexer::EqualsCaseInsensitive(
+                                defVt->GetFile(0)->GetFilename(), "Skyrim.esm")) {
+                            const std::uint32_t defLocal = defVt->GetLocalFormID();
+                            usesRacialBeastVoice = (defLocal >= 0x013AECu && defLocal <= 0x013AEFu);
+                        }
+                    }
+                    if (usesRacialBeastVoice) {
+                        voice = nullptr;
+                    }
+                }
             }
         }
         if (!voice) {
@@ -1832,6 +1872,27 @@ namespace MORWHA::Engine {
                 p = Foundation::kUnusedFacePartPreset;
             }
         } else {
+            RE::TESRace* secondaryRace = nullptr;
+            if (!isChildNpc && !spec.secondaryRaceRef.IsEmpty()) {
+                if (auto* rawSec = ResolvePluginForm<RE::TESRace>(spec.secondaryRaceRef)) {
+                    secondaryRace = UnwrapToPlayableSynthesisRace(rawSec, spec.sex, /*allowChildRace=*/false);
+                    if (!secondaryRace && !IsEffectiveChildRace(rawSec)) {
+                        secondaryRace = rawSec;
+                    }
+                    if (secondaryRace == resolvedRace) {
+                        secondaryRace = nullptr;
+                    }
+                }
+            }
+            if (isChildNpc &&
+                spec.topology == Foundation::TopologyPool::HighPolyHead &&
+                activeTopology == Foundation::TopologyPool::Vanilla &&
+                TriProjectorCache::GetSingleton().GetJuvenileHeadRigKind(
+                    resolvedRace, spec.sex, activeTopology) == Core::JuvenileHeadRigKind::AdultDerived) {
+                sanitizedMorphs.morphs[7] = std::clamp(sanitizedMorphs.morphs[7], -0.06f, 0.06f);
+                sanitizedMorphs.morphs[8] = std::clamp(sanitizedMorphs.morphs[8], -0.06f, 0.08f);
+                sanitizedMorphs.morphs[17] = std::clamp(sanitizedMorphs.morphs[17], -0.03f, 0.02f);
+            }
             const bool allowSharedTri =
                 isChildNpc || (spec.donorMode == Foundation::DonorMode::TwoDonorOffspring);
             SanitizeFaceMorphPartsForRace(
@@ -1839,17 +1900,17 @@ namespace MORWHA::Engine {
                 resolvedRace,
                 spec.sex,
                 faceRelated,
-                nullptr,
+                secondaryRace,
                 allowSharedTri);
             const auto allowedEyes = CollectAllowedMorphPresets(
                 resolvedRace,
                 spec.sex,
                 faceRelated,
                 2u,
-                nullptr,
+                secondaryRace,
                 allowSharedTri);
             const auto allowedMouth = CollectAllowedMorphPresets(
-                resolvedRace, spec.sex, faceRelated, 3u, nullptr, false);
+                resolvedRace, spec.sex, faceRelated, 3u, secondaryRace, false);
             TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
                 resolvedRace,
                 spec.sex,

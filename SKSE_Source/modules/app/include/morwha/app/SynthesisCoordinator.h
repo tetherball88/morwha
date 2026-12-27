@@ -117,6 +117,10 @@ namespace MORWHA::App {
     private:
         SynthesisCoordinator() = default;
 
+        std::size_t HydrateAndRegisterPersistedSpecs(
+            std::span<const State::DynamicNpcSpec> specsToHydrate,
+            std::string_view contextLabel) noexcept;
+
         void RehydratePersistedSpecsAfterRevert() noexcept;
 
         [[nodiscard]] Foundation::Seed64 NextSeed() noexcept;

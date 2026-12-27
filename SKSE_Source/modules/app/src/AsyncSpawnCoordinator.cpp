@@ -629,7 +629,7 @@ namespace MORWHA::App {
             } else {
                 predictedTargetRace = ResolveAdultTargetRaceLight(reqRace, targetSex);
                 const auto procPair = Engine::SelectProceduralDonorPairForRace(
-                    predictedTargetRace, targetSex, effectiveSeed, nullptr);
+                    predictedTargetRace, targetSex, effectiveSeed);
                 donorAInfo = InspectDonorLightweight(procPair.donorA);
                 donorBInfo = InspectDonorLightweight(procPair.donorB);
                 PopulateTargetAndDonorManifest(

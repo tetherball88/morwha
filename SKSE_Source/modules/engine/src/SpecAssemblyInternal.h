@@ -43,7 +43,8 @@ namespace MORWHA::Engine::Detail {
         Foundation::Sex sex,
         std::uint64_t rngSeed,
         std::mt19937_64& rng,
-        Core::JuvenileHeadRigKind juvenileRigKind = Core::JuvenileHeadRigKind::AdultDerived);
+        Core::JuvenileHeadRigKind juvenileRigKind = Core::JuvenileHeadRigKind::AdultDerived,
+        Foundation::TopologyPool topology = Foundation::TopologyPool::Vanilla);
 
     [[nodiscard]] Foundation::RgbColor SampleRacialSkinColor(
         const RE::TESRace::FaceRelatedData* faceRelated,

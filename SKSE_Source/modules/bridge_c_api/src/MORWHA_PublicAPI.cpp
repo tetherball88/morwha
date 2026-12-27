@@ -225,15 +225,37 @@ bool MORWHA_SpawnMortal(const MORWHA_SpawnParams* params, MORWHA_SpawnResult* ou
     MORWHA::App::MortalSpawnRequest req{};
     req.anchor = anchor;
     req.donorMode = ToInternalDonorMode(local.donorMode);
-    if (local.donorAFormId != 0u) {
-        req.donorA = RE::TESForm::LookupByID(local.donorAFormId);
-        if (!req.donorA || req.donorA->IsDeleted()) {
-            return false;
+    if (req.donorMode != MORWHA::Foundation::DonorMode::ZeroDonorProcedural) {
+        if (local.donorAFormId != 0u) {
+            req.donorA = RE::TESForm::LookupByID(local.donorAFormId);
+            if (req.donorA && req.donorA->IsDeleted()) {
+                req.donorA = nullptr;
+            }
         }
-    }
-    if (local.donorBFormId != 0u) {
-        req.donorB = RE::TESForm::LookupByID(local.donorBFormId);
-        if (!req.donorB || req.donorB->IsDeleted()) {
+        if (req.donorMode == MORWHA::Foundation::DonorMode::TwoDonorOffspring &&
+            local.donorBFormId != 0u) {
+            req.donorB = RE::TESForm::LookupByID(local.donorBFormId);
+            if (req.donorB && req.donorB->IsDeleted()) {
+                req.donorB = nullptr;
+            }
+        }
+        if (req.donorMode == MORWHA::Foundation::DonorMode::TwoDonorOffspring &&
+            (!req.donorA || !req.donorB)) {
+            RE::TESForm* surviving = req.donorA ? req.donorA : req.donorB;
+            if (!surviving) {
+                return false;
+            }
+            MORWHA_LOG_WARN(
+                "MORWHA_SpawnMortal: Degrading TwoDonorOffspring -> OneDonorRelative (donorA={:08X} [{}], donorB={:08X} [{}])",
+                local.donorAFormId,
+                req.donorA != nullptr,
+                local.donorBFormId,
+                req.donorB != nullptr);
+            req.donorMode = MORWHA::Foundation::DonorMode::OneDonorRelative;
+            req.donorA = surviving;
+            req.donorB = nullptr;
+        }
+        if (req.donorMode == MORWHA::Foundation::DonorMode::OneDonorRelative && !req.donorA) {
             return false;
         }
     }
@@ -368,13 +390,21 @@ bool MORWHA_GrowUpMortal(
     if (local.parentAFormId != 0u) {
         req.parentA = RE::TESForm::LookupByID(local.parentAFormId);
         if (!req.parentA || req.parentA->IsDeleted()) {
-            return false;
+            MORWHA_LOG_WARN(
+                "MORWHA_GrowUpMortal: parentA {:08X} for child {:08X} is unloaded or deleted; falling back to stored provenance",
+                local.parentAFormId,
+                local.childFormId);
+            req.parentA = nullptr;
         }
     }
     if (local.parentBFormId != 0u) {
         req.parentB = RE::TESForm::LookupByID(local.parentBFormId);
         if (!req.parentB || req.parentB->IsDeleted()) {
-            return false;
+            MORWHA_LOG_WARN(
+                "MORWHA_GrowUpMortal: parentB {:08X} for child {:08X} is unloaded or deleted; falling back to stored provenance",
+                local.parentBFormId,
+                local.childFormId);
+            req.parentB = nullptr;
         }
     }
     if (local.raceFormId != 0u) {

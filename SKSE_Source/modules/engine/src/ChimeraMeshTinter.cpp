@@ -504,10 +504,7 @@ namespace MORWHA::Engine {
                 tailGeomTinted += TintSubtreeGeometries(
                     tailNode.get(), *tailColor, /*compensatePrecoloredDiffuse=*/true);
             } else {
-                RE::TESObjectARMO* skinToInspect =
-                    (effectiveNpc && effectiveNpc->skin)
-                        ? effectiveNpc->skin
-                        : (actor->GetActorBase() ? actor->GetActorBase()->skin : nullptr);
+                RE::TESObjectARMO* skinToInspect = effectiveNpc ? effectiveNpc->skin : nullptr;
                 if (skinToInspect != nullptr) {
                     for (const auto kind :
                          { State::BeastTailKind::Khajiit, State::BeastTailKind::Argonian }) {

@@ -269,7 +269,8 @@ namespace MORWHA::Engine {
             Foundation::Sex sex,
             std::uint64_t rngSeed,
             std::mt19937_64& rng,
-            Core::JuvenileHeadRigKind juvenileRigKind) {
+            Core::JuvenileHeadRigKind juvenileRigKind,
+            Foundation::TopologyPool topology) {
             RacialAnchorContext ctx{};
             std::vector<RE::TESNPC*> validPresets;
             if (faceRelated && faceRelated->presetNPCs && !faceRelated->presetNPCs->empty()) {
@@ -287,7 +288,8 @@ namespace MORWHA::Engine {
 
             if (IsEffectiveChildRace(race)) {
                 const auto childNativePool =
-                    HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(race, sex);
+                    HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(
+                        race, sex, topology);
                 const bool useNativeChildAnchors =
                     (childNativePool.size() >= 3u) &&
                     ((juvenileRigKind == Core::JuvenileHeadRigKind::VanillaMorphable) ||
@@ -1021,6 +1023,7 @@ namespace MORWHA::Engine {
             const bool wantFemale = (wantSex == Foundation::Sex::Female);
             for (auto* npc : dataHandler->GetFormArray<RE::TESNPC>()) {
                 if (!npc || npc->IsDeleted() ||
+                    (npc->GetFormFlags() & RE::TESForm::RecordFlags::kNonPlayable) != 0 ||
                     npc->GetFormID() == kPlayerBaseNpcFormId ||
                     (npc->GetFormID() >> 24u) == 0xFFu ||
                     npc->race != targetRace) {
@@ -1095,7 +1098,7 @@ namespace MORWHA::Engine {
             return relaxedPool;
         }
 
-        [[nodiscard]] const std::vector<RE::TESNPC*>& GetCachedProceduralDonorPool(
+        [[nodiscard]] std::vector<RE::TESNPC*> GetCachedProceduralDonorPool(
             const RE::TESRace* race,
             Foundation::Sex sex) {
             static std::mutex s_poolMutex;
@@ -1118,21 +1121,18 @@ namespace MORWHA::Engine {
     ProceduralDonorPair SelectProceduralDonorPairForRace(
         const RE::TESRace* race,
         Foundation::Sex sex,
-        Foundation::Seed64 seed,
-        const RE::TESNPC* excludeBaseNpc) {
+        Foundation::Seed64 seed) {
         ProceduralDonorPair out{};
         if (!race || IsEffectiveChildRace(race)) {
             return out;
         }
-        const auto& pool = GetCachedProceduralDonorPool(race, sex);
+        const auto pool = GetCachedProceduralDonorPool(race, sex);
         if (pool.size() < 2u) {
             return out;
         }
 
-        const RE::TESNPC* excludeRoot = ResolveRootFaceNpcSafe(excludeBaseNpc);
-        auto isAllowedCandidate = [&](const RE::TESNPC* cand) noexcept {
-            return cand != nullptr && !cand->IsDeleted() &&
-                   cand != excludeBaseNpc && cand != excludeRoot;
+        auto isAllowedCandidate = [](const RE::TESNPC* cand) noexcept {
+            return cand != nullptr && !cand->IsDeleted();
         };
 
         std::size_t eligibleCount = 0u;
@@ -1196,8 +1196,7 @@ namespace MORWHA::Engine {
         Foundation::Sex sex,
         Foundation::Seed64 seed,
         const SynthesisSettings& settings,
-        Foundation::AgeBracket requestedAgeBracket,
-        const RE::TESNPC* excludeBaseNpc) {
+        Foundation::AgeBracket requestedAgeBracket) {
         if (slotKey.empty() || !race) {
             MORWHA_LOG_ERROR("BuildZeroDonorSpec: Invalid empty slotKey or null race");
             return std::nullopt;
@@ -1221,14 +1220,14 @@ namespace MORWHA::Engine {
                  requestedAgeBracket, Foundation::DonorMode::ZeroDonorProcedural, seed) ==
              Foundation::AgeBracket::Child) ||
             IsEffectiveChildRace(race);
-        const bool hasDynamicChildTri =
+        const bool hasDynamicChargenTri =
             !IsEffectiveChildRace(race) ||
             ChildRaceCatalog::GetSingleton().HasDynamicChargenTri(race, sex);
-        const auto juvenileRigKind = (isJuvenile && hasDynamicChildTri)
+        const auto juvenileRigKind = (isJuvenile && hasDynamicChargenTri)
             ? TriProjectorCache::GetSingleton().GetJuvenileHeadRigKind(race, sex, chosenTopology)
             : Core::JuvenileHeadRigKind::AdultDerived;
         const auto anchorCtx = Detail::BuildTargetAnchorContext(
-            race, faceRelated, sex, rngSeed, rng, juvenileRigKind);
+            race, faceRelated, sex, rngSeed, rng, juvenileRigKind, chosenTopology);
 
         std::array<float, Foundation::kVanillaFaceMorphCount> zeroNoise{};
         const float noiseStddev = anchorCtx.usedCatalogAnchors ? 0.16f : 0.20f;
@@ -1243,8 +1242,8 @@ namespace MORWHA::Engine {
             sex, anchorCtx.anchorMorphs, zeroNoise, isJuvenile, juvenileRigKind);
         std::array<float, 4> lipSculptResidual{};
         bool solved3dProceduralDonors = false;
-        if (!isJuvenile && hasDynamicChildTri) {
-            const auto donorPair = SelectProceduralDonorPairForRace(race, sex, seed, excludeBaseNpc);
+        if (!isJuvenile && hasDynamicChargenTri) {
+            const auto donorPair = SelectProceduralDonorPairForRace(race, sex, seed);
             if (donorPair.donorA && donorPair.donorB) {
                 const auto extA = ExtractDonorPhenotypeFromBase(donorPair.donorA);
                 const auto extB = ExtractDonorPhenotypeFromBase(donorPair.donorB);
@@ -1278,7 +1277,6 @@ namespace MORWHA::Engine {
                     if (synth3d.succeeded) {
                         synthesizedMorphs = synth3d.faceMorphs;
                         lipSculptResidual = synth3d.lipSculptResidual;
-                        Core::ApplyProceduralAdultMorphGuardrails(synthesizedMorphs, sex);
                         solved3dProceduralDonors = true;
                         MORWHA_LOG_INFO(
                             "BuildZeroDonorSpec: Recombined 3D procedural donors {:08X} ('{}') x {:08X} ('{}') for '{}' (parts={},{},{})",
@@ -1373,7 +1371,7 @@ namespace MORWHA::Engine {
                   targetRace, targetSex, chosenTopology)
             : Core::JuvenileHeadRigKind::AdultDerived;
         const auto anchorCtx = Detail::BuildTargetAnchorContext(
-            targetRace, faceRelated, targetSex, rngSeed, rng, juvenileRigKind);
+            targetRace, faceRelated, targetSex, rngSeed, rng, juvenileRigKind, chosenTopology);
 
         const auto fallbackSkin = Detail::SampleRacialSkinColor(faceRelated, rng);
         const auto fallbackHair = Detail::SampleRacialHairColor(faceRelated, rng);
@@ -1517,7 +1515,7 @@ namespace MORWHA::Engine {
                   targetRace, targetSex, chosenTopology)
             : Core::JuvenileHeadRigKind::AdultDerived;
         const auto anchorCtx = Detail::BuildTargetAnchorContext(
-            targetRace, faceRelated, targetSex, rngSeed, rng, juvenileRigKind);
+            targetRace, faceRelated, targetSex, rngSeed, rng, juvenileRigKind, chosenTopology);
 
         const auto targetGroup = ResolveRaceGroup(targetRace);
         const auto& activeDonor =

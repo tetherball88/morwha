@@ -104,6 +104,12 @@ namespace MORWHA::Engine {
     private:
         ChildRaceCatalog() = default;
 
+        void ResolveParentChildLookupStemAndGroupLocked(
+            const RE::TESRace* parentRace,
+            std::size_t sexIdx,
+            std::string& outStem,
+            Core::MortalMacroGroup& outGroup) const;
+
         mutable std::mutex mutex_{};
         bool initialized_{ false };
         std::vector<IndexedChildRaceInfo> entries_{};

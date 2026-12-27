@@ -498,7 +498,11 @@ namespace MORWHA::Engine {
         return it->second;
     }
 
-    bool Mortal3dSyncService::QueueActor3dSync(RE::Actor* actor, bool followupArmorPasses) {
+    bool Mortal3dSyncService::QueueActor3dSync(
+        RE::Actor* actor,
+        bool followupArmorPasses,
+        bool reset3dOnFirstLoad,
+        const void* staleRoot3D) {
         if (!actor || actor->IsDeleted() || actor->IsDisabled()) {
             return false;
         }
@@ -530,6 +534,10 @@ namespace MORWHA::Engine {
                 it->followupPassesRemaining =
                     (std::max)(it->followupPassesRemaining, followupCount);
                 it->quietFollowupPass = false;
+                it->reset3dOnFirstLoad = it->reset3dOnFirstLoad || reset3dOnFirstLoad;
+                if (staleRoot3D != nullptr) {
+                    it->staleRoot3D = staleRoot3D;
+                }
             } else {
                 pendingActors_.push_back(PendingActorSync{
                     .handle = handle,
@@ -537,7 +545,9 @@ namespace MORWHA::Engine {
                     .epoch = epoch,
                     .retriesRemaining = kDefaultSyncRetries,
                     .followupPassesRemaining = followupCount,
-                    .quietFollowupPass = false
+                    .quietFollowupPass = false,
+                    .reset3dOnFirstLoad = reset3dOnFirstLoad,
+                    .staleRoot3D = staleRoot3D
                 });
             }
             hasPending_.store(true, std::memory_order_release);
@@ -612,6 +622,26 @@ namespace MORWHA::Engine {
                 }
 
                 RE::NiAVObject* root3D = actorPtr->Is3DLoaded() ? actorPtr->Get3D(false) : nullptr;
+                if (item.staleRoot3D != nullptr) {
+                    if (root3D == item.staleRoot3D) {
+                        if (!gamePaused && item.retriesRemaining > 0) {
+                            --item.retriesRemaining;
+                        }
+                        if (item.retriesRemaining > 0) {
+                            requeue.push_back(item);
+                        }
+                        continue;
+                    }
+                    item.staleRoot3D = nullptr;
+                }
+                if (root3D != nullptr && item.reset3dOnFirstLoad && !actorPtr->IsOnMount()) {
+                    item.reset3dOnFirstLoad = false;
+                    item.staleRoot3D = root3D;
+                    item.retriesRemaining = kDefaultSyncRetries;
+                    actorPtr->DoReset3D(true);
+                    requeue.push_back(item);
+                    continue;
+                }
                 RE::BSFaceGenNiNode* faceNode =
                     (root3D != nullptr) ? actorPtr->GetFaceNodeSkinned() : nullptr;
 
@@ -621,6 +651,8 @@ namespace MORWHA::Engine {
                     if (npc->race && IsEffectiveChildRace(npc->race)) {
                         if (npc->skin && HasPelvisSlotOrTngKeyword(npc->skin)) {
                             npc->skin = nullptr;
+                            item.staleRoot3D = root3D;
+                            item.retriesRemaining = kDefaultSyncRetries;
                             actorPtr->DoReset3D(true);
                             applyingSync_.store(false, std::memory_order_release);
                             requeue.push_back(item);
@@ -636,6 +668,8 @@ namespace MORWHA::Engine {
                     }
                     if (ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(
                             actorPtr.get())) {
+                        item.staleRoot3D = root3D;
+                        item.retriesRemaining = kDefaultSyncRetries;
                         actorPtr->DoReset3D(true);
                         applyingSync_.store(false, std::memory_order_release);
                         requeue.push_back(item);

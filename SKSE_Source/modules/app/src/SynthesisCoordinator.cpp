@@ -378,9 +378,22 @@ namespace MORWHA::App {
                 if (spec.sex == Foundation::Sex::Female) {
                     const float modeScale =
                         (spec.donorMode == Foundation::DonorMode::ZeroDonorProcedural) ? 1.0f : 0.55f;
+                    auto quantMorph = [&](std::size_t idx) noexcept -> std::uint64_t {
+                        const float v = std::isfinite(spec.faceMorphs.morphs[idx])
+                                            ? std::clamp(spec.faceMorphs.morphs[idx], -1.0f, 1.0f)
+                                            : 0.0f;
+                        const auto q = static_cast<std::int64_t>(std::llround(v * 1000.0f));
+                        return static_cast<std::uint64_t>(q & 0xFFFFll);
+                    };
+                    const std::uint64_t jawChinMix =
+                        (quantMorph(2u) << 48u) | (quantMorph(3u) << 32u) |
+                        (quantMorph(14u) << 16u) | quantMorph(15u);
+                    const Foundation::Seed64 contourSeed{
+                        SplitMix64(spec.seed.raw() ^ jawChinMix)
+                    };
                     auto contourDeltas =
                         Engine::TriProjectorCache::GetSingleton().ComputeSpecAdultFemaleContourDeltas(
-                            primaryRace, spec.sex, activeTopo, spec.seed, modeScale);
+                            primaryRace, spec.sex, activeTopo, contourSeed, modeScale);
                     if (!contourDeltas.empty()) {
                         if (deltas.empty()) {
                             deltas = std::move(contourDeltas);
@@ -544,41 +557,8 @@ namespace MORWHA::App {
 
         const auto tHydrateStart = std::chrono::steady_clock::now();
         if (dpf.IsDpfAvailable() && !registryCorrupt_.load(std::memory_order_acquire)) {
-            std::size_t hydratedCount = 0;
-            for (const auto& spec : specsToHydrate) {
-                const auto slot = dpf.AcquireOrRecoverNpcSlot(spec.slotKey);
-                if (!slot || !slot->npc) {
-                    MORWHA_LOG_ERROR(
-                        "SynthesisCoordinator: Could not recover DPF slot for '{}'",
-                        spec.slotKey);
-                    continue;
-                }
-                if (!Engine::HydrateTesNpc(slot->npc, spec, /*isMidSession=*/false)) {
-                    MORWHA_LOG_ERROR(
-                        "SynthesisCoordinator: Failed to hydrate recovered TESNPC {:08X} ('{}')",
-                        slot->npc->GetFormID(),
-                        spec.slotKey);
-                    continue;
-                }
-                {
-                    std::lock_guard lock(registryMutex_);
-                    hydratedNpcToSlotKey_[slot->npc->GetFormID()] = spec.slotKey;
-                }
-                Engine::Mortal3dSyncService::GetSingleton().RegisterHydratedNpc(
-                    slot->npc->GetFormID(),
-                    spec.slotKey,
-                    spec.hairColor,
-                    Foundation::RgbColor{
-                        slot->npc->bodyTintColor.red,
-                        slot->npc->bodyTintColor.green,
-                        slot->npc->bodyTintColor.blue
-                    },
-                    spec.tailColor,
-                    spec.hornColor,
-                    ResolveSpecEarHairTint(spec),
-                    ResolveSpecEarMorphDeltas(spec));
-                ++hydratedCount;
-            }
+            const std::size_t hydratedCount =
+                HydrateAndRegisterPersistedSpecs(specsToHydrate, "kDataLoaded");
             MORWHA_LOG_INFO(
                 "SynthesisCoordinator: Recovered and hydrated {}/{} persisted dynamic NPC(s) at kDataLoaded",
                 hydratedCount,
@@ -601,26 +581,71 @@ namespace MORWHA::App {
             hydrateMs);
     }
 
+    std::size_t SynthesisCoordinator::HydrateAndRegisterPersistedSpecs(
+        std::span<const State::DynamicNpcSpec> specsToHydrate,
+        std::string_view contextLabel) noexcept {
+        auto& dpf = Engine::DpfClient::GetSingleton();
+        std::size_t hydratedCount = 0u;
+        for (const auto& spec : specsToHydrate) {
+            const auto slot = dpf.AcquireOrRecoverNpcSlot(spec.slotKey);
+            if (!slot || !slot->npc) {
+                MORWHA_LOG_ERROR(
+                    "SynthesisCoordinator: Could not recover DPF slot for '{}' ({})",
+                    spec.slotKey,
+                    contextLabel);
+                continue;
+            }
+            if (!Engine::HydrateTesNpc(slot->npc, spec, /*isMidSession=*/false)) {
+                MORWHA_LOG_ERROR(
+                    "SynthesisCoordinator: Failed to hydrate TESNPC {:08X} ('{}', {})",
+                    slot->npc->GetFormID(),
+                    spec.slotKey,
+                    contextLabel);
+                continue;
+            }
+            {
+                std::lock_guard lock(registryMutex_);
+                hydratedNpcToSlotKey_[slot->npc->GetFormID()] = spec.slotKey;
+            }
+            Engine::Mortal3dSyncService::GetSingleton().RegisterHydratedNpc(
+                slot->npc->GetFormID(),
+                spec.slotKey,
+                spec.hairColor,
+                Foundation::RgbColor{
+                    slot->npc->bodyTintColor.red,
+                    slot->npc->bodyTintColor.green,
+                    slot->npc->bodyTintColor.blue
+                },
+                spec.tailColor,
+                spec.hornColor,
+                ResolveSpecEarHairTint(spec),
+                ResolveSpecEarMorphDeltas(spec));
+            ++hydratedCount;
+        }
+        return hydratedCount;
+    }
+
     void SynthesisCoordinator::OnSessionRevert() noexcept {
-        State::BumpSessionEpoch("SessionRevert");
         Engine::Mortal3dSyncService::GetSingleton().ClearPendingOnRevert();
         if (!IsReady()) {
             return;
         }
-        if (!needsPostRevertRehydration_.exchange(true, std::memory_order_acq_rel)) {
-            std::vector<std::uint32_t> hydratedNpcIds;
-            {
-                std::lock_guard lock(registryMutex_);
-                hydratedNpcIds.reserve(hydratedNpcToSlotKey_.size());
-                for (const auto& [npcId, slotKey] : hydratedNpcToSlotKey_) {
-                    (void)slotKey;
-                    hydratedNpcIds.push_back(npcId);
-                }
+        if (needsPostRevertRehydration_.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        State::BumpSessionEpoch("SessionRevert");
+        std::vector<std::uint32_t> hydratedNpcIds;
+        {
+            std::lock_guard lock(registryMutex_);
+            hydratedNpcIds.reserve(hydratedNpcToSlotKey_.size());
+            for (const auto& [npcId, slotKey] : hydratedNpcToSlotKey_) {
+                (void)slotKey;
+                hydratedNpcIds.push_back(npcId);
             }
-            for (const std::uint32_t npcId : hydratedNpcIds) {
-                if (auto* npc = RE::TESForm::LookupByID<RE::TESNPC>(npcId)) {
-                    Engine::ScrubDynamicPointersFromHydratedNpc(npc);
-                }
+        }
+        for (const std::uint32_t npcId : hydratedNpcIds) {
+            if (auto* npc = RE::TESForm::LookupByID<RE::TESNPC>(npcId)) {
+                Engine::ScrubDynamicPointersFromHydratedNpc(npc);
             }
         }
         Engine::ClearHydratorRuntimeCachesOnRevert();
@@ -650,41 +675,8 @@ namespace MORWHA::App {
             return;
         }
 
-        std::size_t hydratedCount = 0u;
-        for (const auto& spec : specsToHydrate) {
-            const auto slot = dpf.AcquireOrRecoverNpcSlot(spec.slotKey);
-            if (!slot || !slot->npc) {
-                MORWHA_LOG_ERROR(
-                    "SynthesisCoordinator: Could not recover DPF slot for '{}' after revert",
-                    spec.slotKey);
-                continue;
-            }
-            if (!Engine::HydrateTesNpc(slot->npc, spec, /*isMidSession=*/false)) {
-                MORWHA_LOG_ERROR(
-                    "SynthesisCoordinator: Failed to re-hydrate TESNPC {:08X} ('{}') after revert",
-                    slot->npc->GetFormID(),
-                    spec.slotKey);
-                continue;
-            }
-            {
-                std::lock_guard lock(registryMutex_);
-                hydratedNpcToSlotKey_[slot->npc->GetFormID()] = spec.slotKey;
-            }
-            Engine::Mortal3dSyncService::GetSingleton().RegisterHydratedNpc(
-                slot->npc->GetFormID(),
-                spec.slotKey,
-                spec.hairColor,
-                Foundation::RgbColor{
-                    slot->npc->bodyTintColor.red,
-                    slot->npc->bodyTintColor.green,
-                    slot->npc->bodyTintColor.blue
-                },
-                spec.tailColor,
-                spec.hornColor,
-                ResolveSpecEarHairTint(spec),
-                ResolveSpecEarMorphDeltas(spec));
-            ++hydratedCount;
-        }
+        const std::size_t hydratedCount =
+            HydrateAndRegisterPersistedSpecs(specsToHydrate, "after revert");
         MORWHA_LOG_INFO(
             "SynthesisCoordinator: Re-hydrated {}/{} persisted dynamic NPC(s) after session revert",
             hydratedCount,
@@ -708,10 +700,16 @@ namespace MORWHA::App {
         for (const auto& link : links) {
             auto* actor = RE::TESForm::LookupByID<RE::Actor>(link.actorRefId.raw());
             if (actor && !actor->IsDeleted() && !actor->IsDisabled()) {
-                if (hadRevertScrub && actor->Is3DLoaded()) {
+                const void* prevRoot =
+                    (hadRevertScrub && actor->Is3DLoaded()) ? actor->Get3D(false) : nullptr;
+                if (prevRoot != nullptr) {
                     actor->DoReset3D(true);
                 }
-                if (syncService.QueueActor3dSync(actor)) {
+                if (syncService.QueueActor3dSync(
+                        actor,
+                        /*followupArmorPasses=*/false,
+                        /*reset3dOnFirstLoad=*/hadRevertScrub && (prevRoot == nullptr),
+                        prevRoot)) {
                     ++queuedCount;
                 } else {
                     ++deferredOffCellCount;
@@ -977,6 +975,7 @@ namespace MORWHA::App {
 
     MortalSpawnOutcome SynthesisCoordinator::SpawnMortal(const MortalSpawnRequest& request) {
         MortalSpawnOutcome empty{};
+        RehydratePersistedSpecsAfterRevert();
         if (!ValidateSpawnPreconditions(
                 "SpawnMortal",
                 IsReady(),
@@ -1267,6 +1266,7 @@ namespace MORWHA::App {
     bool SynthesisCoordinator::UpdateMortal(
         RE::Actor* targetActor,
         const MortalUpdateRequest& request) {
+        RehydratePersistedSpecsAfterRevert();
         if (!ValidateSpawnPreconditions(
                 "UpdateMortal",
                 IsReady(),
@@ -1482,6 +1482,7 @@ namespace MORWHA::App {
     bool SynthesisCoordinator::RerollMortal(
         RE::Actor* targetActor,
         const MortalRerollRequest& request) {
+        RehydratePersistedSpecsAfterRevert();
         if (!ValidateSpawnPreconditions(
                 "RerollMortal",
                 IsReady(),
@@ -1938,6 +1939,7 @@ namespace MORWHA::App {
 
     MortalSpawnOutcome SynthesisCoordinator::GrowUpMortal(const MortalGrowUpRequest& request) {
         MortalSpawnOutcome empty{};
+        RehydratePersistedSpecsAfterRevert();
         if (!request.childForm || request.childForm->IsDeleted()) {
             MORWHA_LOG_ERROR("GrowUpMortal: childForm is null or deleted");
             return empty;
@@ -2085,79 +2087,81 @@ namespace MORWHA::App {
             Foundation::FormRawId resolvedDonorAId{};
             Foundation::FormRawId resolvedDonorBId{};
 
-            if (explicitParentA && explicitParentB) {
+            if (explicitParentA) {
                 donorAOpt = ExtractDonorFromForm(explicitParentA);
+                if (donorAOpt) {
+                    PopulateDonorProvenanceFromForm(
+                        explicitParentA, *donorAOpt, outDonorARef, outDonorASlotKey, resolvedDonorAId);
+                } else {
+                    MORWHA_LOG_WARN(
+                        "GrowUpMortal: Caller-supplied parentA {:08X} could not be extracted for '{}'; falling back to stored provenance",
+                        explicitParentA->GetFormID(),
+                        existingSpec.slotKey);
+                }
+            }
+            if (explicitParentB) {
                 donorBOpt = ExtractDonorFromForm(explicitParentB);
-                if (!donorAOpt || !donorBOpt) {
-                    MORWHA_LOG_ERROR(
-                        "GrowUpMortal: Failed to extract caller-supplied parents (A={}, B={})",
-                        donorAOpt.has_value(),
-                        donorBOpt.has_value());
-                    return empty;
+                if (donorBOpt) {
+                    PopulateDonorProvenanceFromForm(
+                        explicitParentB, *donorBOpt, outDonorBRef, outDonorBSlotKey, resolvedDonorBId);
+                } else {
+                    MORWHA_LOG_WARN(
+                        "GrowUpMortal: Caller-supplied parentB {:08X} could not be extracted for '{}'; falling back to stored provenance",
+                        explicitParentB->GetFormID(),
+                        existingSpec.slotKey);
                 }
-                PopulateDonorProvenanceFromForm(
-                    explicitParentA, *donorAOpt, outDonorARef, outDonorASlotKey, resolvedDonorAId);
-                PopulateDonorProvenanceFromForm(
-                    explicitParentB, *donorBOpt, outDonorBRef, outDonorBSlotKey, resolvedDonorBId);
-            } else if (explicitParentA) {
-                donorAOpt = ExtractDonorFromForm(explicitParentA);
+            }
+
+            auto tryRecoverStoredParent = [&](Foundation::FormRawId linkDonorId,
+                                              const State::PluginFormRef& specRef,
+                                              const std::string& specSlotKey) {
+                if (donorAOpt && donorBOpt) {
+                    return;
+                }
+                Foundation::FormRawId candId{};
+                auto stored = ResolveStoredDonor(linkDonorId, specRef, specSlotKey, candId);
+                if (!stored) {
+                    return;
+                }
+                if ((donorAOpt && stored->baseNpc == donorAOpt->baseNpc) ||
+                    (donorBOpt && stored->baseNpc == donorBOpt->baseNpc)) {
+                    return;
+                }
                 if (!donorAOpt) {
-                    MORWHA_LOG_ERROR(
-                        "GrowUpMortal: Failed to extract caller-supplied parentA {:08X}",
-                        explicitParentA->GetFormID());
-                    return empty;
+                    donorAOpt = std::move(stored);
+                    outDonorARef = specRef;
+                    outDonorASlotKey = specSlotKey;
+                    resolvedDonorAId = candId;
+                } else if (!donorBOpt) {
+                    donorBOpt = std::move(stored);
+                    outDonorBRef = specRef;
+                    outDonorBSlotKey = specSlotKey;
+                    resolvedDonorBId = candId;
                 }
-                PopulateDonorProvenanceFromForm(
-                    explicitParentA, *donorAOpt, outDonorARef, outDonorASlotKey, resolvedDonorAId);
-                // If stored child had a second distinct donor, preserve it as parentB when resolvable.
-                if (existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
-                    Foundation::FormRawId candBId{};
-                    const auto storedB = ResolveStoredDonor(
-                        linkOpt ? linkOpt->donorBRefId : Foundation::FormRawId{},
-                        existingSpec.donorBRef,
-                        existingSpec.donorBSlotKey,
-                        candBId);
-                    if (storedB && storedB->baseNpc != donorAOpt->baseNpc) {
-                        donorBOpt = storedB;
-                        outDonorBRef = existingSpec.donorBRef;
-                        outDonorBSlotKey = existingSpec.donorBSlotKey;
-                        resolvedDonorBId = candBId;
-                    }
-                }
-            } else {
-                if (existingSpec.donorMode == Foundation::DonorMode::OneDonorRelative ||
-                    existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
-                    donorAOpt = ResolveStoredDonor(
-                        linkOpt ? linkOpt->donorARefId : Foundation::FormRawId{},
-                        existingSpec.donorARef,
-                        existingSpec.donorASlotKey,
-                        resolvedDonorAId);
-                    if (donorAOpt) {
-                        outDonorARef = existingSpec.donorARef;
-                        outDonorASlotKey = existingSpec.donorASlotKey;
-                    }
-                }
-                if (existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
-                    donorBOpt = ResolveStoredDonor(
-                        linkOpt ? linkOpt->donorBRefId : Foundation::FormRawId{},
-                        existingSpec.donorBRef,
-                        existingSpec.donorBSlotKey,
-                        resolvedDonorBId);
-                    if (donorBOpt) {
-                        outDonorBRef = existingSpec.donorBRef;
-                        outDonorBSlotKey = existingSpec.donorBSlotKey;
-                    }
-                    if (!donorAOpt && donorBOpt) {
-                        donorAOpt = std::move(donorBOpt);
-                        donorBOpt.reset();
-                        outDonorARef = std::move(outDonorBRef);
-                        outDonorASlotKey = std::move(outDonorBSlotKey);
-                        resolvedDonorAId = resolvedDonorBId;
-                        outDonorBRef = {};
-                        outDonorBSlotKey.clear();
-                        resolvedDonorBId = {};
-                    }
-                }
+            };
+
+            if (existingSpec.donorMode == Foundation::DonorMode::OneDonorRelative ||
+                existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
+                tryRecoverStoredParent(
+                    linkOpt ? linkOpt->donorARefId : Foundation::FormRawId{},
+                    existingSpec.donorARef,
+                    existingSpec.donorASlotKey);
+            }
+            if (existingSpec.donorMode == Foundation::DonorMode::TwoDonorOffspring) {
+                tryRecoverStoredParent(
+                    linkOpt ? linkOpt->donorBRefId : Foundation::FormRawId{},
+                    existingSpec.donorBRef,
+                    existingSpec.donorBSlotKey);
+            }
+            if (!donorAOpt && donorBOpt) {
+                donorAOpt = std::move(donorBOpt);
+                donorBOpt.reset();
+                outDonorARef = std::move(outDonorBRef);
+                outDonorASlotKey = std::move(outDonorBSlotKey);
+                resolvedDonorAId = resolvedDonorBId;
+                outDonorBRef = {};
+                outDonorBSlotKey.clear();
+                resolvedDonorBId = {};
             }
 
             const Foundation::Seed64 effectiveSeed =

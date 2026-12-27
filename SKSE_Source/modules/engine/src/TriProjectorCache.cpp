@@ -371,7 +371,8 @@ namespace MORWHA::Engine {
             desc.anchorPool = FaceAnchorCatalog::GetSingleton().GatherMorphPoolForRace(race, sex);
             if (IsEffectiveChildRace(race)) {
                 desc.childNativeAnchorPool =
-                    HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(race, sex);
+                    HeadPartPoolIndexer::GetSingleton().GatherChildNativeMorphPool(
+                        race, sex, topology);
             }
         }
         return desc;
@@ -1902,7 +1903,10 @@ namespace MORWHA::Engine {
 
         const std::string normKey = Core::NormalizeRaceKey(
             unwrappedTarget->GetFormEditorID() ? unwrappedTarget->GetFormEditorID() : "");
-        const float raceScale = (normKey == "orc") ? 0.45f : 1.0f;
+        const bool isOrcAncestry =
+            (normKey == "orc" || normKey == "orsimer" ||
+             ChildRaceCatalog::GetSingleton().ClassifyRaceAncestryStem(unwrappedTarget) == "Orsimer");
+        const float raceScale = isOrcAncestry ? 0.45f : 1.0f;
         const float effectiveScale = donorModeScale * raceScale;
         if (effectiveScale <= 1.0e-4f) {
             return {};

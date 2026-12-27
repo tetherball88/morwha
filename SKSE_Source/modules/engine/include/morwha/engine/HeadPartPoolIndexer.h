@@ -141,11 +141,12 @@ namespace MORWHA::Engine {
             const RE::TESRace* race,
             Foundation::Sex sex) const;
 
-        /// Returns harvested non-dynamic child NPC NAM9/NAMA FaceMorphVectors for (race, sex),
-        /// expanding across same-sex shared-chargen-.tri child peers when own-race samples are sparse.
+        /// Returns harvested non-dynamic child NPC NAM9/NAMA FaceMorphVectors for (race, sex, topology),
+        /// isolating Vanilla/base child NAM9 samples from High Poly child add-on NAM9 samples.
         [[nodiscard]] std::vector<Foundation::FaceMorphVector> GatherChildNativeMorphPool(
             const RE::TESRace* race,
-            Foundation::Sex sex) const;
+            Foundation::Sex sex,
+            Foundation::TopologyPool topology = Foundation::TopologyPool::Vanilla) const;
 
     private:
         struct DualTopologyPools {
@@ -163,6 +164,7 @@ namespace MORWHA::Engine {
         std::unordered_map<std::uint64_t, DualTopologyPools> pools_{};
         std::unordered_map<std::uint64_t, std::array<std::vector<std::int32_t>, 4>> nativeMorphPresets_{};
         std::unordered_map<std::uint64_t, std::vector<Foundation::FaceMorphVector>> childNativeMorphSamples_{};
+        std::unordered_map<std::uint64_t, std::vector<Foundation::FaceMorphVector>> childHpNativeMorphSamples_{};
         std::unordered_set<const RE::BGSHeadPart*> childHighPolyParts_{};
         std::vector<std::string> humanoidChargenTris_{};
         mutable std::mutex crownBaldHairMutex_{};

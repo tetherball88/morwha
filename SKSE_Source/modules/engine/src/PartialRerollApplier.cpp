@@ -819,7 +819,7 @@ namespace MORWHA::Engine {
                 ioSpec.sex,
                 faceRelated,
                 static_cast<std::size_t>(Foundation::FacePartSlot::Mouth),
-                nullptr,
+                isChildSpec ? nullptr : secondaryRace,
                 false);
             TriProjectorCache::GetSingleton().EnforceOrbitalClearanceForTarget(
                 targetRace,

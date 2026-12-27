@@ -81,6 +81,7 @@ MORWHA_TEST(RerollPartMask, PureSpecTransplantSurgicalIsolation) {
     target.voiceTypeRef = PluginFormRef{ "Skyrim.esm", 0x013AE3u };
     target.faceMorphs.morphs.fill(0.10f);
     target.faceMorphs.parts = { 1, 0x7F7FFFFF, 2, 3 };
+    target.lipSculptResidual = { 0.12f, 0.15f, 0.08f, -0.05f };
     target.tintLayers = {
         TintLayerSpec{ TintSemanticType::SkinTone, 1u, RgbColor{ 200, 160, 140 }, 100u },
         TintLayerSpec{ TintSemanticType::LipColor, 20u, RgbColor{ 140, 60, 64 }, 30u },
@@ -97,6 +98,7 @@ MORWHA_TEST(RerollPartMask, PureSpecTransplantSurgicalIsolation) {
     cand.voiceTypeRef = PluginFormRef{ "Skyrim.esm", 0x013ADBu };
     cand.faceMorphs.morphs.fill(-0.40f);
     cand.faceMorphs.parts = { 9, 0x7F7FFFFF, 8, 7 };
+    cand.lipSculptResidual = { 0.42f, 0.36f, 0.25f, 0.14f };
     cand.tintLayers = {
         TintLayerSpec{ TintSemanticType::SkinTone, 1u, RgbColor{ 130, 95, 75 }, 100u },
         TintLayerSpec{ TintSemanticType::LipColor, 20u, RgbColor{ 170, 48, 56 }, 44u },
@@ -144,4 +146,14 @@ MORWHA_TEST(RerollPartMask, PureSpecTransplantSurgicalIsolation) {
     MORWHA_CHECK_EQ(target.hairColor.r, std::uint8_t{ 80u });
     MORWHA_CHECK(std::fabs(target.height - 1.00f) < 1e-5f);
     MORWHA_CHECK_EQ(target.voiceTypeRef.localId, std::uint32_t{ 0x013AE3u });
+
+    // Lipstick makeup reroll (RerollPartBit::Lips) preserves 3D lipSculptResidual;
+    // Mouth geometry reroll (RerollPartBit::Mouth) transplants lipSculptResidual + LipType preset.
+    MORWHA_CHECK(std::fabs(target.lipSculptResidual[0] - 0.12f) < 1e-5f);
+    MORWHA_CHECK_EQ(target.faceMorphs.parts[static_cast<std::size_t>(FacePartSlot::Mouth)], 3);
+    MORWHA_CHECK(ApplyPureSpecPartTransplant(
+        target, cand, ToRerollMask(RerollPartBit::Mouth), /*isBeastRace=*/false));
+    MORWHA_CHECK(std::fabs(target.lipSculptResidual[0] - 0.42f) < 1e-5f);
+    MORWHA_CHECK(std::fabs(target.lipSculptResidual[1] - 0.36f) < 1e-5f);
+    MORWHA_CHECK_EQ(target.faceMorphs.parts[static_cast<std::size_t>(FacePartSlot::Mouth)], 7);
 }

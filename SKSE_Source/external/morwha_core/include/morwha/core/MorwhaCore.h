@@ -480,10 +480,6 @@ namespace MORWHA::Core {
         bool isJuvenileTarget = false,
         JuvenileHeadRigKind juvenileRigKind = JuvenileHeadRigKind::AdultDerived) noexcept;
 
-    void ApplyProceduralAdultMorphGuardrails(
-        Foundation::FaceMorphVector& ioFaceMorphs,
-        Foundation::Sex targetSex) noexcept;
-
     [[nodiscard]] RecombinedPhenotype RecombineOneDonor(
         const DonorPhenotype& donorA,
         Foundation::Sex targetSex,

@@ -23,12 +23,11 @@ namespace MORWHA::Engine {
     };
 
     /// Deterministically selects two distinct eligible static same-race, same-sex TESNPC donors
-    /// for 3D procedural recombination (optionally excluding excludeBaseNpc).
+    /// for 3D procedural recombination.
     [[nodiscard]] ProceduralDonorPair SelectProceduralDonorPairForRace(
         const RE::TESRace* race,
         Foundation::Sex sex,
-        Foundation::Seed64 seed,
-        const RE::TESNPC* excludeBaseNpc = nullptr);
+        Foundation::Seed64 seed);
 
     /// Builds a validated 0-donor procedural DynamicNpcSpec grounded in the target race/sex's FaceRelatedData.
     [[nodiscard]] std::optional<State::DynamicNpcSpec> BuildZeroDonorSpec(
@@ -38,8 +37,7 @@ namespace MORWHA::Engine {
         Foundation::Sex sex,
         Foundation::Seed64 seed,
         const SynthesisSettings& settings = {},
-        Foundation::AgeBracket requestedAgeBracket = Foundation::AgeBracket::Auto,
-        const RE::TESNPC* excludeBaseNpc = nullptr);
+        Foundation::AgeBracket requestedAgeBracket = Foundation::AgeBracket::Auto);
 
     /// Builds a validated 1-donor relative DynamicNpcSpec inheriting face clusters, colors, and build from donorA.
     [[nodiscard]] std::optional<State::DynamicNpcSpec> BuildOneDonorRelativeSpec(

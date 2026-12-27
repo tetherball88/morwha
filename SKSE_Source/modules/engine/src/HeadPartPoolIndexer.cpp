@@ -2158,6 +2158,7 @@ namespace MORWHA::Engine {
         pools_.clear();
         nativeMorphPresets_.clear();
         childNativeMorphSamples_.clear();
+        childHpNativeMorphSamples_.clear();
         childHighPolyParts_.clear();
         humanoidChargenTris_.clear();
         {
@@ -2180,6 +2181,81 @@ namespace MORWHA::Engine {
             std::chrono::steady_clock::now() - tBindTrisStart).count();
 
         BuildIndexCaches caches{};
+        const auto& allRaces = dataHandler->GetFormArray<RE::TESRace>();
+        const auto& allHeadParts = dataHandler->GetFormArray<RE::BGSHeadPart>();
+
+        // Detect add-on high-poly child headpart plugins structurally before Pass 1 so child NPC
+        // NAM9 samples are partitioned cleanly into Vanilla vs HighPolyHead pools.
+        {
+            std::unordered_set<const RE::BGSHeadPart*> raceDefaultChildFaces;
+            for (const auto* r : allRaces) {
+                if (!r || !caches.IsEffectiveChildRaceCached(r)) {
+                    continue;
+                }
+                for (const std::size_t sexIdx : { std::size_t{ 0 }, std::size_t{ 1 } }) {
+                    const RE::SEX reSex = (sexIdx == 1u) ? RE::SEX::kFemale : RE::SEX::kMale;
+                    if (const auto* fp = const_cast<RE::TESRace*>(r)->GetHeadPartByType(
+                            RE::BGSHeadPart::HeadPartType::kFace, reSex)) {
+                        raceDefaultChildFaces.insert(fp);
+                    }
+                    if (const auto* fr = r->faceRelatedData[sexIdx]; fr && fr->headParts) {
+                        for (const auto* hp : *fr->headParts) {
+                            if (hp && hp->type.get() == RE::BGSHeadPart::HeadPartType::kFace) {
+                                raceDefaultChildFaces.insert(hp);
+                            }
+                        }
+                    }
+                }
+            }
+
+            std::unordered_map<std::string, bool> hpTriHeaderCache;
+            std::unordered_set<const RE::TESFile*> childHighPolyPlugins;
+            for (const auto* hp : allHeadParts) {
+                if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
+                    hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace ||
+                    raceDefaultChildFaces.contains(hp)) {
+                    continue;
+                }
+                const auto* originFile = hp->GetFile(0);
+                if (!originFile || !caches.IsChildExclusiveValidRacesCached(hp->validRaces)) {
+                    continue;
+                }
+                if (ClassifyHeadPart(hp) == Foundation::TopologyPool::CustomFallback) {
+                    continue;
+                }
+                const char* rawChargen =
+                    hp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
+                if (rawChargen && rawChargen[0] != '\0' &&
+                    IsHighPolyChargenTriHeader(rawChargen, hpTriHeaderCache)) {
+                    childHighPolyPlugins.insert(originFile);
+                }
+            }
+            if (!childHighPolyPlugins.empty()) {
+                for (const auto* hp : allHeadParts) {
+                    if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart)) {
+                        continue;
+                    }
+                    const auto* originFile = hp->GetFile(0);
+                    if (!originFile || !childHighPolyPlugins.contains(originFile) ||
+                        !caches.IsChildExclusiveValidRacesCached(hp->validRaces)) {
+                        continue;
+                    }
+                    if (ClassifyHeadPart(hp) == Foundation::TopologyPool::CustomFallback) {
+                        continue;
+                    }
+                    const auto type = hp->type.get();
+                    if (type == RE::BGSHeadPart::HeadPartType::kFace ||
+                        type == RE::BGSHeadPart::HeadPartType::kEyes ||
+                        type == RE::BGSHeadPart::HeadPartType::kEyebrows ||
+                        type == RE::BGSHeadPart::HeadPartType::kFacialHair ||
+                        type == RE::BGSHeadPart::HeadPartType::kScar ||
+                        type == RE::BGSHeadPart::HeadPartType::kMisc) {
+                        childHighPolyParts_.insert(hp);
+                    }
+                }
+            }
+            childHighPolyHeadAvailable_ = !childHighPolyParts_.empty();
+        }
 
         // Pass 1: TESNPC ownership graph scan (separates pure cosmetic packs from follower/overhaul ESPs)
         // and native racial morph preset harvesting immune to RaceMenu skee64.dll bAllowAllMorphs=1.
@@ -2237,7 +2313,21 @@ namespace MORWHA::Engine {
                                 sample.parts[slot] =
                                     (v >= 0 && v < 128) ? v : Foundation::kUnusedFacePartPreset;
                             }
-                            childNativeMorphSamples_[raceSexKey].push_back(sample);
+                            bool usesHpChildFace = false;
+                            if (childHighPolyHeadAvailable_ && npc->headParts && npc->numHeadParts > 0) {
+                                for (std::int8_t i = 0; i < npc->numHeadParts; ++i) {
+                                    const auto* part = npc->headParts[i];
+                                    if (part &&
+                                        part->type.get() == RE::BGSHeadPart::HeadPartType::kFace &&
+                                        childHighPolyParts_.contains(part)) {
+                                        usesHpChildFace = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            auto& sampleTable =
+                                usesHpChildFace ? childHpNativeMorphSamples_ : childNativeMorphSamples_;
+                            sampleTable[raceSexKey].push_back(sample);
                         }
                     }
                 }
@@ -2263,7 +2353,6 @@ namespace MORWHA::Engine {
             }
         }
 
-        const auto& allRaces = dataHandler->GetFormArray<RE::TESRace>();
         std::unordered_set<const RE::TESFile*> raceDefiningPlugins;
         for (const auto* r : allRaces) {
             if (r && r->GetFile(0)) {
@@ -2274,80 +2363,8 @@ namespace MORWHA::Engine {
         const auto pass1Ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - tPass1Start).count();
 
-        // Pass 2: Detect add-on high-poly child headpart plugins structurally (child-exclusive
-        // kFace with FRTRI003 chargen.tri >= 2000 verts that is distinct from any child race's
-        // default kFace), then preclassify each BGSHeadPart once and group by validRaces FormList.
+        // Pass 2: Preclassify each BGSHeadPart once and group surviving indices by unique validRaces FormList.
         const auto tPass2Start = std::chrono::steady_clock::now();
-        const auto& allHeadParts = dataHandler->GetFormArray<RE::BGSHeadPart>();
-
-        std::unordered_set<const RE::BGSHeadPart*> raceDefaultChildFaces;
-        for (const auto* r : allRaces) {
-            if (!r || !caches.IsEffectiveChildRaceCached(r)) {
-                continue;
-            }
-            for (const std::size_t sexIdx : { std::size_t{ 0 }, std::size_t{ 1 } }) {
-                const RE::SEX reSex = (sexIdx == 1u) ? RE::SEX::kFemale : RE::SEX::kMale;
-                if (const auto* fp = const_cast<RE::TESRace*>(r)->GetHeadPartByType(
-                        RE::BGSHeadPart::HeadPartType::kFace, reSex)) {
-                    raceDefaultChildFaces.insert(fp);
-                }
-                if (const auto* fr = r->faceRelatedData[sexIdx]; fr && fr->headParts) {
-                    for (const auto* hp : *fr->headParts) {
-                        if (hp && hp->type.get() == RE::BGSHeadPart::HeadPartType::kFace) {
-                            raceDefaultChildFaces.insert(hp);
-                        }
-                    }
-                }
-            }
-        }
-
-        std::unordered_map<std::string, bool> hpTriHeaderCache;
-        std::unordered_set<const RE::TESFile*> childHighPolyPlugins;
-        for (const auto* hp : allHeadParts) {
-            if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart) ||
-                hp->type.get() != RE::BGSHeadPart::HeadPartType::kFace ||
-                raceDefaultChildFaces.contains(hp)) {
-                continue;
-            }
-            const auto* originFile = hp->GetFile(0);
-            if (!originFile || !caches.IsChildExclusiveValidRacesCached(hp->validRaces)) {
-                continue;
-            }
-            if (ClassifyHeadPart(hp) == Foundation::TopologyPool::CustomFallback) {
-                continue;
-            }
-            const char* rawChargen =
-                hp->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].model.c_str();
-            if (rawChargen && rawChargen[0] != '\0' &&
-                IsHighPolyChargenTriHeader(rawChargen, hpTriHeaderCache)) {
-                childHighPolyPlugins.insert(originFile);
-            }
-        }
-        if (!childHighPolyPlugins.empty()) {
-            for (const auto* hp : allHeadParts) {
-                if (!hp || hp->flags.all(RE::BGSHeadPart::Flag::kIsExtraPart)) {
-                    continue;
-                }
-                const auto* originFile = hp->GetFile(0);
-                if (!originFile || !childHighPolyPlugins.contains(originFile) ||
-                    !caches.IsChildExclusiveValidRacesCached(hp->validRaces)) {
-                    continue;
-                }
-                if (ClassifyHeadPart(hp) == Foundation::TopologyPool::CustomFallback) {
-                    continue;
-                }
-                const auto type = hp->type.get();
-                if (type == RE::BGSHeadPart::HeadPartType::kFace ||
-                    type == RE::BGSHeadPart::HeadPartType::kEyes ||
-                    type == RE::BGSHeadPart::HeadPartType::kEyebrows ||
-                    type == RE::BGSHeadPart::HeadPartType::kFacialHair ||
-                    type == RE::BGSHeadPart::HeadPartType::kScar ||
-                    type == RE::BGSHeadPart::HeadPartType::kMisc) {
-                    childHighPolyParts_.insert(hp);
-                }
-            }
-        }
-        childHighPolyHeadAvailable_ = !childHighPolyParts_.empty();
 
         std::vector<PreclassifiedCandidate> candidates;
         candidates.reserve(allHeadParts.size());
@@ -2860,6 +2877,10 @@ namespace MORWHA::Engine {
             (void)k;
             childNativeSampleTotal += vec.size();
         }
+        for (const auto& [k, vec] : childHpNativeMorphSamples_) {
+            (void)k;
+            childNativeSampleTotal += vec.size();
+        }
 
         {
             std::lock_guard lock(crownBaldHairMutex_);
@@ -3327,15 +3348,18 @@ namespace MORWHA::Engine {
 
     std::vector<Foundation::FaceMorphVector> HeadPartPoolIndexer::GatherChildNativeMorphPool(
         const RE::TESRace* race,
-        Foundation::Sex sex) const {
+        Foundation::Sex sex,
+        Foundation::TopologyPool topology) const {
         std::vector<Foundation::FaceMorphVector> out;
         if (!built_ || !race || !IsEffectiveChildRace(race)) {
             return out;
         }
 
+        const bool wantHp = (topology == Foundation::TopologyPool::HighPolyHead);
+        const auto& sampleTable = wantHp ? childHpNativeMorphSamples_ : childNativeMorphSamples_;
+
         const std::uint64_t ownKey = MakeRaceSexKey(race, sex);
-        if (const auto it = childNativeMorphSamples_.find(ownKey);
-            it != childNativeMorphSamples_.end()) {
+        if (const auto it = sampleTable.find(ownKey); it != sampleTable.end()) {
             out.insert(out.end(), it->second.begin(), it->second.end());
         }
         if (out.size() >= 6u) {
@@ -3350,13 +3374,8 @@ namespace MORWHA::Engine {
             if (it == pools_.end()) {
                 return {};
             }
-            const bool preferHp =
-                SelectPreferredTopology(r, sex) == Foundation::TopologyPool::HighPolyHead;
-            const RE::BGSHeadPart* fp = preferHp
-                ? (it->second.highPolyHead.primaryFace ? it->second.highPolyHead.primaryFace
-                                                       : it->second.vanilla.primaryFace)
-                : (it->second.vanilla.primaryFace ? it->second.vanilla.primaryFace
-                                                  : it->second.highPolyHead.primaryFace);
+            const RE::BGSHeadPart* fp =
+                wantHp ? it->second.highPolyHead.primaryFace : it->second.vanilla.primaryFace;
             if (!fp) {
                 return {};
             }
@@ -3393,8 +3412,7 @@ namespace MORWHA::Engine {
                 if (resolveChargenTri(dualPool.race) != refTri) {
                     continue;
                 }
-                if (const auto sIt = childNativeMorphSamples_.find(key);
-                    sIt != childNativeMorphSamples_.end()) {
+                if (const auto sIt = sampleTable.find(key); sIt != sampleTable.end()) {
                     out.insert(out.end(), sIt->second.begin(), sIt->second.end());
                 }
             }

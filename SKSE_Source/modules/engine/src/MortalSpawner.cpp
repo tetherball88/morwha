@@ -106,8 +106,14 @@ namespace MORWHA::Engine {
                     }
                 }
                 (void)ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(actorPtr.get());
+                const void* prevRoot =
+                    actorPtr->Is3DLoaded() ? actorPtr->Get3D(false) : nullptr;
                 actorPtr->DoReset3D(true);
-                Mortal3dSyncService::GetSingleton().QueueActor3dSync(actorPtr.get());
+                Mortal3dSyncService::GetSingleton().QueueActor3dSync(
+                    actorPtr.get(),
+                    /*followupArmorPasses=*/false,
+                    /*reset3dOnFirstLoad=*/false,
+                    prevRoot);
             });
         }
     }
