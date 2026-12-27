@@ -700,16 +700,19 @@ namespace MORWHA::App {
         for (const auto& link : links) {
             auto* actor = RE::TESForm::LookupByID<RE::Actor>(link.actorRefId.raw());
             if (actor && !actor->IsDeleted() && !actor->IsDisabled()) {
-                const void* prevRoot =
-                    (hadRevertScrub && actor->Is3DLoaded()) ? actor->Get3D(false) : nullptr;
-                if (prevRoot != nullptr) {
+                (void)Engine::EnforceLiveChildPelvisSafety(actor);
+                const bool loaded3d = actor->Is3DLoaded();
+                const void* prevFace =
+                    (hadRevertScrub && loaded3d)
+                        ? static_cast<const void*>(actor->GetFaceNodeSkinned())
+                        : nullptr;
+                if (hadRevertScrub && loaded3d) {
                     actor->DoReset3D(true);
                 }
                 if (syncService.QueueActor3dSync(
                         actor,
-                        /*followupArmorPasses=*/false,
-                        /*reset3dOnFirstLoad=*/hadRevertScrub && (prevRoot == nullptr),
-                        prevRoot)) {
+                        /*reset3dOnFirstLoad=*/hadRevertScrub && !loaded3d,
+                        prevFace)) {
                     ++queuedCount;
                 } else {
                     ++deferredOffCellCount;

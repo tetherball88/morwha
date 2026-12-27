@@ -1276,7 +1276,6 @@ namespace MORWHA::Engine {
                             /*isJuvenileTarget=*/false);
                     if (synth3d.succeeded) {
                         synthesizedMorphs = synth3d.faceMorphs;
-                        lipSculptResidual = synth3d.lipSculptResidual;
                         solved3dProceduralDonors = true;
                         MORWHA_LOG_INFO(
                             "BuildZeroDonorSpec: Recombined 3D procedural donors {:08X} ('{}') x {:08X} ('{}') for '{}' (parts={},{},{})",

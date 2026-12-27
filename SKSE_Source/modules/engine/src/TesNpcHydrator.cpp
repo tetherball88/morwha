@@ -13,6 +13,7 @@
 #include "morwha/engine/TriProjectorCache.h"
 #include "morwha/engine/VfsAssetReader.h"
 
+#include <RE/A/ActorEquipManager.h>
 #include <RE/B/BGSOutfit.h>
 #include <RE/B/BGSPerk.h>
 #include <RE/E/ExtraCombatStyle.h>
@@ -102,6 +103,28 @@ namespace MORWHA::Engine {
         std::mutex g_runtimeTailFixSkinMutex;
         std::unordered_map<std::uint64_t, RE::FormID> g_runtimeTailFixSkinCache;
         std::unordered_map<const void*, RE::FormID> g_runtimeTailFixSkinSet;
+
+        std::mutex g_runtimeChildSafeSkinMutex;
+        std::unordered_map<std::uint64_t, RE::FormID> g_runtimeChildSafeSkinCache;
+        std::unordered_map<const void*, RE::FormID> g_runtimeChildSafeSkinSet;
+
+        [[nodiscard]] RE::TESFaction* LookupSosExcludeFaction(
+            RE::TESDataHandler* dataHandler) noexcept {
+            RE::TESFaction* fac = dataHandler
+                ? dataHandler->LookupForm<RE::TESFaction>(0x00AFF8u, "Schlongs of Skyrim - Core.esm")
+                : nullptr;
+            if (!fac) {
+                fac = RE::TESForm::LookupByEditorID<RE::TESFaction>("SOS_ExcludeFaction");
+            }
+            return (fac && !fac->IsDeleted()) ? fac : nullptr;
+        }
+
+        [[nodiscard]] bool StartsWithCaseInsensitive(
+            std::string_view text,
+            std::string_view prefix) noexcept {
+            return text.size() >= prefix.size() &&
+                   HeadPartPoolIndexer::EqualsCaseInsensitive(text.substr(0u, prefix.size()), prefix);
+        }
 
         [[nodiscard]] bool IsRuntimeTailFixSkin(const RE::TESObjectARMO* skin) noexcept {
             if (!skin) {
@@ -209,8 +232,11 @@ namespace MORWHA::Engine {
                     if (kwSv == "TNG_CustomSkin" || kwSv == "TNG_PreSkin") {
                         continue;
                     }
-                    if (isChildSkin && kwSv.starts_with("TNG_") &&
-                        kwSv != "TNG_Ignored" && kwSv != "TNG_Excluded") {
+                    if (isChildSkin &&
+                        ((StartsWithCaseInsensitive(kwSv, "TNG_") &&
+                          !HeadPartPoolIndexer::EqualsCaseInsensitive(kwSv, "TNG_Ignored") &&
+                          !HeadPartPoolIndexer::EqualsCaseInsensitive(kwSv, "TNG_Excluded")) ||
+                         StartsWithCaseInsensitive(kwSv, "SOS_"))) {
                         continue;
                     }
                     copiedKws.push_back(kw);
@@ -235,6 +261,10 @@ namespace MORWHA::Engine {
                 if (auto* tngIgnoredKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Ignored");
                     tngIgnoredKw && !fixedSkin->HasKeyword(tngIgnoredKw)) {
                     fixedSkin->AddKeyword(tngIgnoredKw);
+                }
+                if (auto* tngExcludedKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Excluded");
+                    tngExcludedKw && !fixedSkin->HasKeyword(tngExcludedKw)) {
+                    fixedSkin->AddKeyword(tngExcludedKw);
                 }
             }
 
@@ -414,9 +444,16 @@ namespace MORWHA::Engine {
     }
 
     void ClearHydratorRuntimeCachesOnRevert() noexcept {
-        std::lock_guard lock(g_runtimeTailFixSkinMutex);
-        g_runtimeTailFixSkinCache.clear();
-        g_runtimeTailFixSkinSet.clear();
+        {
+            std::lock_guard lock(g_runtimeTailFixSkinMutex);
+            g_runtimeTailFixSkinCache.clear();
+            g_runtimeTailFixSkinSet.clear();
+        }
+        {
+            std::lock_guard lock(g_runtimeChildSafeSkinMutex);
+            g_runtimeChildSafeSkinCache.clear();
+            g_runtimeChildSafeSkinSet.clear();
+        }
     }
 
     void ScrubDynamicPointersFromHydratedNpc(RE::TESNPC* targetNpc) noexcept {
@@ -538,13 +575,253 @@ namespace MORWHA::Engine {
             }
             const char* edid = kw->GetFormEditorID();
             const std::string_view sv = edid ? std::string_view(edid) : std::string_view{};
-            if (sv.starts_with("TNG_") &&
-                !HeadPartPoolIndexer::EqualsCaseInsensitive(sv, "TNG_Ignored") &&
-                !HeadPartPoolIndexer::EqualsCaseInsensitive(sv, "TNG_Excluded")) {
+            if ((StartsWithCaseInsensitive(sv, "TNG_") &&
+                 !HeadPartPoolIndexer::EqualsCaseInsensitive(sv, "TNG_Ignored") &&
+                 !HeadPartPoolIndexer::EqualsCaseInsensitive(sv, "TNG_Excluded")) ||
+                StartsWithCaseInsensitive(sv, "SOS_")) {
                 return true;
             }
         }
         return false;
+    }
+
+    bool HasUnwantedHumanoidTailAddon(
+        const RE::TESObjectARMO* skin,
+        const RE::TESRace* resolvedRace) noexcept {
+        if (!skin || !resolvedRace || ResolveRaceGroup(resolvedRace) != Core::RaceGroup::Humanoid) {
+            return false;
+        }
+        if (ChimeraAccessoryCatalog::GetSingleton().IsRuntimeChimeraSkin(skin) ||
+            HybridSkinService::GetSingleton().IsRuntimeHybridSkinArmor(skin)) {
+            return false;
+        }
+        using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
+        if (skin->HasPartOf(Slot::kTail)) {
+            return true;
+        }
+        for (const auto* arma : skin->armorAddons) {
+            if (arma && !arma->IsDeleted() && arma->HasPartOf(Slot::kTail) &&
+                IsArmaValidForRaceSafe(arma, resolvedRace)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool IsRuntimeSanitizedMortalSkin(const RE::TESObjectARMO* skin) noexcept {
+        if (!skin) {
+            return false;
+        }
+        std::lock_guard lock(g_runtimeChildSafeSkinMutex);
+        const auto it = g_runtimeChildSafeSkinSet.find(static_cast<const void*>(skin));
+        if (it == g_runtimeChildSafeSkinSet.end()) {
+            return false;
+        }
+        return LookupLiveDynamicForm<RE::TESObjectARMO>(it->second) == skin;
+    }
+
+    RE::TESObjectARMO* GetOrCreateSanitizedMortalSkin(
+        RE::TESObjectARMO* baseSkin,
+        RE::TESRace* resolvedRace) {
+        if (!baseSkin || baseSkin->IsDeleted() || !resolvedRace) {
+            return nullptr;
+        }
+        const bool isChildSkin = IsEffectiveChildRace(resolvedRace);
+        const bool stripTailSlot = (ResolveRaceGroup(resolvedRace) == Core::RaceGroup::Humanoid);
+        if (!isChildSkin && !stripTailSlot) {
+            return nullptr;
+        }
+        if (IsRuntimeSanitizedMortalSkin(baseSkin) &&
+            (!isChildSkin || !HasPelvisSlotOrTngKeyword(baseSkin)) &&
+            (!stripTailSlot || !HasUnwantedHumanoidTailAddon(baseSkin, resolvedRace))) {
+            return baseSkin;
+        }
+
+        const std::uint64_t cacheKey =
+            (static_cast<std::uint64_t>(baseSkin->GetFormID()) << 32u) |
+            static_cast<std::uint64_t>(resolvedRace->GetFormID());
+        {
+            std::lock_guard lock(g_runtimeChildSafeSkinMutex);
+            if (const auto it = g_runtimeChildSafeSkinCache.find(cacheKey);
+                it != g_runtimeChildSafeSkinCache.end()) {
+                if (auto* live = LookupLiveDynamicForm<RE::TESObjectARMO>(it->second)) {
+                    return live;
+                }
+                g_runtimeChildSafeSkinCache.erase(it);
+            }
+        }
+
+        auto* safeSkin = RE::IFormFactory::Create<RE::TESObjectARMO>();
+        if (!safeSkin) {
+            return nullptr;
+        }
+
+        using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
+        safeSkin->formFlags =
+            baseSkin->formFlags | RE::TESObjectARMO::RecordFlags::kNonPlayable;
+        safeSkin->race = baseSkin->race ? baseSkin->race : resolvedRace;
+        safeSkin->armorRating = baseSkin->armorRating;
+        safeSkin->bipedModelData = baseSkin->bipedModelData;
+        safeSkin->bipedModelData.armorType = RE::BIPED_MODEL::ArmorType::kClothing;
+        if (isChildSkin) {
+            safeSkin->RemoveSlotFromMask(Slot::kModPelvisSecondary);
+        }
+        if (stripTailSlot) {
+            safeSkin->RemoveSlotFromMask(Slot::kTail);
+        }
+
+        if (const auto baseKws = baseSkin->GetKeywords(); !baseKws.empty()) {
+            std::vector<RE::BGSKeyword*> copiedKws;
+            copiedKws.reserve(baseKws.size());
+            for (auto* kw : baseKws) {
+                if (!kw) {
+                    continue;
+                }
+                const char* kwEdid = kw->GetFormEditorID();
+                const std::string_view kwSv = kwEdid ? std::string_view(kwEdid) : std::string_view{};
+                if (HeadPartPoolIndexer::EqualsCaseInsensitive(kwSv, "TNG_CustomSkin") ||
+                    HeadPartPoolIndexer::EqualsCaseInsensitive(kwSv, "TNG_PreSkin")) {
+                    continue;
+                }
+                if (isChildSkin &&
+                    ((StartsWithCaseInsensitive(kwSv, "TNG_") &&
+                      !HeadPartPoolIndexer::EqualsCaseInsensitive(kwSv, "TNG_Ignored") &&
+                      !HeadPartPoolIndexer::EqualsCaseInsensitive(kwSv, "TNG_Excluded")) ||
+                     StartsWithCaseInsensitive(kwSv, "SOS_"))) {
+                    continue;
+                }
+                copiedKws.push_back(kw);
+            }
+            if (!copiedKws.empty()) {
+                (void)safeSkin->AddKeywords(copiedKws);
+            }
+        }
+
+        for (auto* a : baseSkin->armorAddons) {
+            if (!a || a->IsDeleted()) {
+                continue;
+            }
+            if (isChildSkin && a->HasPartOf(Slot::kModPelvisSecondary)) {
+                continue;
+            }
+            if (stripTailSlot && a->HasPartOf(Slot::kTail)) {
+                continue;
+            }
+            safeSkin->armorAddons.push_back(a);
+            if (IsArmaValidForRaceSafe(a, resolvedRace)) {
+                for (const auto reqSlot : {
+                         Slot::kBody,
+                         Slot::kHands,
+                         Slot::kFeet,
+                         Slot::kTail,
+                         Slot::kModPelvisSecondary }) {
+                    if (isChildSkin && reqSlot == Slot::kModPelvisSecondary) {
+                        continue;
+                    }
+                    if (stripTailSlot && reqSlot == Slot::kTail) {
+                        continue;
+                    }
+                    if (a->HasPartOf(reqSlot)) {
+                        safeSkin->AddSlotToMask(reqSlot);
+                    }
+                }
+            }
+        }
+
+        if (isChildSkin) {
+            auto* dh = RE::TESDataHandler::GetSingleton();
+            RE::BGSKeyword* tngIgnoredKw = dh
+                ? dh->LookupForm<RE::BGSKeyword>(kTngIgnoredKeywordLocalId, "TheNewGentleman.esp")
+                : nullptr;
+            if (!tngIgnoredKw) {
+                tngIgnoredKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Ignored");
+            }
+            if (tngIgnoredKw && !safeSkin->HasKeyword(tngIgnoredKw)) {
+                safeSkin->AddKeyword(tngIgnoredKw);
+            }
+            RE::BGSKeyword* tngExcludedKw = dh
+                ? dh->LookupForm<RE::BGSKeyword>(kTngExcludedKeywordLocalId, "TheNewGentleman.esp")
+                : nullptr;
+            if (!tngExcludedKw) {
+                tngExcludedKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Excluded");
+            }
+            if (tngExcludedKw && !safeSkin->HasKeyword(tngExcludedKw)) {
+                safeSkin->AddKeyword(tngExcludedKw);
+            }
+        }
+
+        const std::string edid = isChildSkin
+            ? std::format(
+                  "MORWHA_ChildSkin_{:08X}_{:08X}",
+                  baseSkin->GetFormID(),
+                  resolvedRace->GetFormID())
+            : std::format(
+                  "MORWHA_TailFreeSkin_{:08X}_{:08X}",
+                  baseSkin->GetFormID(),
+                  resolvedRace->GetFormID());
+        safeSkin->SetFormEditorID(edid.c_str());
+        safeSkin->InitItem();
+
+        MORWHA_LOG_INFO(
+            "HydrateTesNpc: Cloned sanitized runtime skin '{}' ({:08X}) from {:08X} for race {:08X} (child={}, stripTail={}, addons={})",
+            edid,
+            safeSkin->GetFormID(),
+            baseSkin->GetFormID(),
+            resolvedRace->GetFormID(),
+            isChildSkin,
+            stripTailSlot,
+            safeSkin->armorAddons.size());
+
+        std::lock_guard lock(g_runtimeChildSafeSkinMutex);
+        g_runtimeChildSafeSkinCache[cacheKey] = safeSkin->GetFormID();
+        g_runtimeChildSafeSkinSet[static_cast<const void*>(safeSkin)] = safeSkin->GetFormID();
+        return safeSkin;
+    }
+
+    bool EnforceLiveChildPelvisSafety(RE::Actor* actor) {
+        if (!actor || actor->IsDeleted()) {
+            return false;
+        }
+        RE::TESNPC* npc = actor->GetActorBase();
+        RE::TESRace* race = npc ? npc->race : nullptr;
+        if (!npc || !race || !IsEffectiveChildRace(race)) {
+            return false;
+        }
+
+        bool skinChanged = false;
+        RE::TESObjectARMO* effSkin = npc->skin ? npc->skin : race->skin;
+        if (effSkin &&
+            (HasPelvisSlotOrTngKeyword(effSkin) || HasUnwantedHumanoidTailAddon(effSkin, race))) {
+            if (auto* safeSkin = GetOrCreateSanitizedMortalSkin(effSkin, race);
+                safeSkin && npc->skin != safeSkin) {
+                npc->skin = safeSkin;
+                npc->farSkin = nullptr;
+                skinChanged = true;
+            }
+        }
+
+        using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
+        if (auto* wornSlot52 = actor->GetWornArmor(Slot::kModPelvisSecondary);
+            wornSlot52 && !wornSlot52->HasPartOf(Slot::kBody)) {
+            if (auto* equipMgr = RE::ActorEquipManager::GetSingleton()) {
+                equipMgr->UnequipObject(
+                    actor, wornSlot52, nullptr, 1u, nullptr, false, true, false, true);
+            }
+            actor->RemoveItem(
+                wornSlot52, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            MORWHA_LOG_INFO(
+                "EnforceLiveChildPelvisSafety: Stripped pelvis-only Slot 52 item {:08X} ('{}') from child actor {:08X} (base {:08X})",
+                wornSlot52->GetFormID(),
+                wornSlot52->GetFormEditorID() ? wornSlot52->GetFormEditorID() : "",
+                actor->GetFormID(),
+                npc->GetFormID());
+        }
+
+        if (auto* sosExcludeFac = LookupSosExcludeFaction(RE::TESDataHandler::GetSingleton());
+            sosExcludeFac && !actor->IsInFaction(sosExcludeFac)) {
+            actor->AddToFaction(sosExcludeFac, 0);
+        }
+        return skinChanged;
     }
 
     bool IsEffectiveChildRace(const RE::TESRace* race) noexcept {
@@ -1540,7 +1817,10 @@ namespace MORWHA::Engine {
             !accessoryCatalog.IsRuntimeChimeraSkin(targetNpc->skin) &&
             !hybridSkinService.IsRuntimeHybridSkinArmor(targetNpc->skin) &&
             !IsRuntimeTailFixSkin(targetNpc->skin) &&
-            !(isChildNpc && HasPelvisSlotOrTngKeyword(targetNpc->skin))) {
+            !IsRuntimeSanitizedMortalSkin(targetNpc->skin) &&
+            !(isChildNpc && HasPelvisSlotOrTngKeyword(targetNpc->skin)) &&
+            !(spec.beastTailKind == State::BeastTailKind::None &&
+              HasUnwantedHumanoidTailAddon(targetNpc->skin, resolvedRace))) {
             preservedExternalSkin = targetNpc->skin;
         }
 
@@ -1702,6 +1982,12 @@ namespace MORWHA::Engine {
                            effectiveBaseSkin, resolvedRace)) {
                 targetNpc->skin = tailFixedSkin;
                 targetNpc->farSkin = nullptr;
+            } else if (effectiveBaseSkin != nullptr &&
+                       ((isChildNpc && HasPelvisSlotOrTngKeyword(effectiveBaseSkin)) ||
+                        (spec.beastTailKind == State::BeastTailKind::None &&
+                         HasUnwantedHumanoidTailAddon(effectiveBaseSkin, resolvedRace)))) {
+                targetNpc->skin = GetOrCreateSanitizedMortalSkin(effectiveBaseSkin, resolvedRace);
+                targetNpc->farSkin = nullptr;
             } else if (preservedExternalSkin != nullptr) {
                 targetNpc->skin = preservedExternalSkin;
                 targetNpc->farSkin = nullptr;
@@ -1833,6 +2119,16 @@ namespace MORWHA::Engine {
                 targetNpc->factions.push_back(RE::FACTION_RANK{ fac, facSpec.rank });
             }
         }
+        if (isChildNpc) {
+            if (auto* sosExcludeFac = LookupSosExcludeFaction(dataHandler)) {
+                const bool alreadyPresent = std::ranges::any_of(
+                    targetNpc->factions,
+                    [&](const RE::FACTION_RANK& fr) { return fr.faction == sosExcludeFac; });
+                if (!alreadyPresent) {
+                    targetNpc->factions.push_back(RE::FACTION_RANK{ sosExcludeFac, 0 });
+                }
+            }
+        }
 
         targetNpc->SetFullName(spec.displayName.empty() ? "Mortal" : spec.displayName.c_str());
         targetNpc->shortName = "";
@@ -1848,11 +2144,19 @@ namespace MORWHA::Engine {
             auto& owned = g_ownedNpcSuballocs[targetNpc->GetFormID()];
             if (!targetNpc->faceData || owned.faceData != targetNpc->faceData) {
                 if (targetNpc->faceData != nullptr) {
-                    MORWHA_LOG_WARN(
-                        "HydrateTesNpc: Detached unowned/aliased FaceData {:p} on {:08X} ('{}'); allocating dedicated buffer",
-                        static_cast<const void*>(targetNpc->faceData),
-                        targetNpc->GetFormID(),
-                        spec.slotKey);
+                    if (owned.faceData != nullptr) {
+                        MORWHA_LOG_WARN(
+                            "HydrateTesNpc: Detached externally overwritten FaceData {:p} on {:08X} ('{}'); allocating dedicated buffer",
+                            static_cast<const void*>(targetNpc->faceData),
+                            targetNpc->GetFormID(),
+                            spec.slotKey);
+                    } else {
+                        MORWHA_LOG_DEBUG(
+                            "HydrateTesNpc: Detached initial default FaceData {:p} on {:08X} ('{}'); allocating dedicated buffer",
+                            static_cast<const void*>(targetNpc->faceData),
+                            targetNpc->GetFormID(),
+                            spec.slotKey);
+                    }
                 }
                 targetNpc->faceData = RE::calloc<RE::TESNPC::FaceData>(1);
                 owned.faceData = targetNpc->faceData;
@@ -2063,6 +2367,12 @@ namespace MORWHA::Engine {
                            effectiveBaseSkin, resolvedRace, spec.beastTailKind)) {
                 targetNpc->skin = fallbackTailSkin;
                 targetNpc->farSkin = nullptr;
+            } else if (effectiveBaseSkin != nullptr &&
+                       ((isChildNpc && HasPelvisSlotOrTngKeyword(effectiveBaseSkin)) ||
+                        (spec.beastTailKind == State::BeastTailKind::None &&
+                         HasUnwantedHumanoidTailAddon(effectiveBaseSkin, resolvedRace)))) {
+                targetNpc->skin = GetOrCreateSanitizedMortalSkin(effectiveBaseSkin, resolvedRace);
+                targetNpc->farSkin = nullptr;
             } else if (preservedExternalSkin != nullptr) {
                 targetNpc->skin = preservedExternalSkin;
                 targetNpc->farSkin = nullptr;
@@ -2089,11 +2399,19 @@ namespace MORWHA::Engine {
             auto& owned = g_ownedNpcSuballocs[targetNpc->GetFormID()];
             if (!targetNpc->headRelatedData || owned.headRelatedData != targetNpc->headRelatedData) {
                 if (targetNpc->headRelatedData != nullptr) {
-                    MORWHA_LOG_WARN(
-                        "HydrateTesNpc: Detached unowned/aliased HeadRelatedData {:p} on {:08X} ('{}'); allocating dedicated buffer",
-                        static_cast<const void*>(targetNpc->headRelatedData),
-                        targetNpc->GetFormID(),
-                        spec.slotKey);
+                    if (owned.headRelatedData != nullptr) {
+                        MORWHA_LOG_WARN(
+                            "HydrateTesNpc: Detached externally overwritten HeadRelatedData {:p} on {:08X} ('{}'); allocating dedicated buffer",
+                            static_cast<const void*>(targetNpc->headRelatedData),
+                            targetNpc->GetFormID(),
+                            spec.slotKey);
+                    } else {
+                        MORWHA_LOG_DEBUG(
+                            "HydrateTesNpc: Detached initial default HeadRelatedData {:p} on {:08X} ('{}'); allocating dedicated buffer",
+                            static_cast<const void*>(targetNpc->headRelatedData),
+                            targetNpc->GetFormID(),
+                            spec.slotKey);
+                    }
                 }
                 targetNpc->headRelatedData = new RE::TESNPC::HeadRelatedData();
                 owned.headRelatedData = targetNpc->headRelatedData;
@@ -2138,11 +2456,19 @@ namespace MORWHA::Engine {
             auto& owned = g_ownedNpcSuballocs[targetNpc->GetFormID()];
             if (!targetNpc->tintLayers || owned.tintLayers != targetNpc->tintLayers) {
                 if (targetNpc->tintLayers != nullptr) {
-                    MORWHA_LOG_WARN(
-                        "HydrateTesNpc: Detached unowned/aliased tintLayers {:p} on {:08X} ('{}'); allocating dedicated array",
-                        static_cast<const void*>(targetNpc->tintLayers),
-                        targetNpc->GetFormID(),
-                        spec.slotKey);
+                    if (owned.tintLayers != nullptr) {
+                        MORWHA_LOG_WARN(
+                            "HydrateTesNpc: Detached externally overwritten tintLayers {:p} on {:08X} ('{}'); allocating dedicated array",
+                            static_cast<const void*>(targetNpc->tintLayers),
+                            targetNpc->GetFormID(),
+                            spec.slotKey);
+                    } else {
+                        MORWHA_LOG_DEBUG(
+                            "HydrateTesNpc: Detached initial default tintLayers {:p} on {:08X} ('{}'); allocating dedicated array",
+                            static_cast<const void*>(targetNpc->tintLayers),
+                            targetNpc->GetFormID(),
+                            spec.slotKey);
+                    }
                 }
                 targetNpc->tintLayers = new RE::BSTArray<RE::TESNPC::Layer*>();
                 owned.tintLayers = targetNpc->tintLayers;
@@ -2337,6 +2663,21 @@ namespace MORWHA::Engine {
         if (refreshOutfit && baseNpc->defaultOutfit && !actor->IsDisabled()) {
             actor->InitInventoryIfRequired();
             actor->AddWornOutfit(baseNpc->defaultOutfit, true);
+        }
+
+        if (baseNpc->race && IsEffectiveChildRace(baseNpc->race)) {
+            (void)EnforceLiveChildPelvisSafety(actor);
+        } else if (auto* sosExcludeFac = LookupSosExcludeFaction(RE::TESDataHandler::GetSingleton());
+                   sosExcludeFac && actor->IsInFaction(sosExcludeFac)) {
+            const bool requestedInSpec = std::ranges::any_of(
+                spec.factions,
+                [&](const auto& f) {
+                    return ResolvePluginForm<RE::TESFaction>(f.factionRef) == sosExcludeFac &&
+                           f.rank >= 0;
+                });
+            if (!requestedInSpec) {
+                actor->AddToFaction(sosExcludeFac, -1);
+            }
         }
     }
 

@@ -28,6 +28,7 @@ namespace MORWHA::Engine {
 
     namespace {
         constexpr std::uint32_t kDefaultSyncRetries = 100;
+        constexpr std::uint8_t kMaxStaleFaceWaitTicks = 8;
         constexpr std::int64_t kPollIntervalMs = 100;
         constexpr const char* kEarMorphMarkerKey = "MORWHA_EarMorph";
 
@@ -510,9 +511,8 @@ namespace MORWHA::Engine {
 
     bool Mortal3dSyncService::QueueActor3dSync(
         RE::Actor* actor,
-        bool followupArmorPasses,
         bool reset3dOnFirstLoad,
-        const void* staleRoot3D) {
+        const void* staleFaceNode) {
         if (!actor || actor->IsDeleted() || actor->IsDisabled()) {
             return false;
         }
@@ -530,7 +530,6 @@ namespace MORWHA::Engine {
         const RE::FormID actorFormId = actor->GetFormID();
         const RE::ActorHandle handle = actor->GetHandle();
         const State::SessionEpoch epoch = State::GetSessionEpoch();
-        const std::uint8_t followupCount = followupArmorPasses ? 4u : 0u;
 
         {
             std::lock_guard lock(mutex_);
@@ -541,12 +540,10 @@ namespace MORWHA::Engine {
                 it->handle = handle;
                 it->epoch = epoch;
                 it->retriesRemaining = kDefaultSyncRetries;
-                it->followupPassesRemaining =
-                    (std::max)(it->followupPassesRemaining, followupCount);
-                it->quietFollowupPass = false;
                 it->reset3dOnFirstLoad = it->reset3dOnFirstLoad || reset3dOnFirstLoad;
-                if (staleRoot3D != nullptr) {
-                    it->staleRoot3D = staleRoot3D;
+                if (staleFaceNode != nullptr) {
+                    it->staleFaceNode = staleFaceNode;
+                    it->staleFaceWaitTicks = kMaxStaleFaceWaitTicks;
                 }
             } else {
                 pendingActors_.push_back(PendingActorSync{
@@ -554,10 +551,10 @@ namespace MORWHA::Engine {
                     .actorFormId = actorFormId,
                     .epoch = epoch,
                     .retriesRemaining = kDefaultSyncRetries,
-                    .followupPassesRemaining = followupCount,
-                    .quietFollowupPass = false,
                     .reset3dOnFirstLoad = reset3dOnFirstLoad,
-                    .staleRoot3D = staleRoot3D
+                    .staleFaceNode = staleFaceNode,
+                    .staleFaceWaitTicks =
+                        (staleFaceNode != nullptr) ? kMaxStaleFaceWaitTicks : std::uint8_t{ 0 }
                 });
             }
             hasPending_.store(true, std::memory_order_release);
@@ -632,21 +629,11 @@ namespace MORWHA::Engine {
                 }
 
                 RE::NiAVObject* root3D = actorPtr->Is3DLoaded() ? actorPtr->Get3D(false) : nullptr;
-                if (item.staleRoot3D != nullptr) {
-                    if (root3D == item.staleRoot3D) {
-                        if (!gamePaused && item.retriesRemaining > 0) {
-                            --item.retriesRemaining;
-                        }
-                        if (item.retriesRemaining > 0) {
-                            requeue.push_back(item);
-                        }
-                        continue;
-                    }
-                    item.staleRoot3D = nullptr;
-                }
                 if (root3D != nullptr && item.reset3dOnFirstLoad && !actorPtr->IsOnMount()) {
                     item.reset3dOnFirstLoad = false;
-                    item.staleRoot3D = root3D;
+                    item.staleFaceNode = actorPtr->GetFaceNodeSkinned();
+                    item.staleFaceWaitTicks =
+                        (item.staleFaceNode != nullptr) ? kMaxStaleFaceWaitTicks : 0u;
                     item.retriesRemaining = kDefaultSyncRetries;
                     actorPtr->DoReset3D(true);
                     requeue.push_back(item);
@@ -654,14 +641,27 @@ namespace MORWHA::Engine {
                 }
                 RE::BSFaceGenNiNode* faceNode =
                     (root3D != nullptr) ? actorPtr->GetFaceNodeSkinned() : nullptr;
+                if (item.staleFaceNode != nullptr) {
+                    if (faceNode == item.staleFaceNode) {
+                        if (!gamePaused && item.staleFaceWaitTicks > 0u) {
+                            --item.staleFaceWaitTicks;
+                        }
+                        if (item.staleFaceWaitTicks > 0u) {
+                            requeue.push_back(item);
+                            continue;
+                        }
+                    }
+                    item.staleFaceNode = nullptr;
+                    item.staleFaceWaitTicks = 0u;
+                }
 
                 if (root3D != nullptr && faceNode != nullptr && !actorPtr->IsOnMount()) {
                     const auto tSyncStart = std::chrono::steady_clock::now();
                     applyingSync_.store(true, std::memory_order_release);
                     if (npc->race && IsEffectiveChildRace(npc->race)) {
-                        if (npc->skin && HasPelvisSlotOrTngKeyword(npc->skin)) {
-                            npc->skin = nullptr;
-                            item.staleRoot3D = root3D;
+                        if (EnforceLiveChildPelvisSafety(actorPtr.get())) {
+                            item.staleFaceNode = faceNode;
+                            item.staleFaceWaitTicks = kMaxStaleFaceWaitTicks;
                             item.retriesRemaining = kDefaultSyncRetries;
                             actorPtr->DoReset3D(true);
                             applyingSync_.store(false, std::memory_order_release);
@@ -678,7 +678,8 @@ namespace MORWHA::Engine {
                     }
                     if (ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(
                             actorPtr.get())) {
-                        item.staleRoot3D = root3D;
+                        item.staleFaceNode = faceNode;
+                        item.staleFaceWaitTicks = kMaxStaleFaceWaitTicks;
                         item.retriesRemaining = kDefaultSyncRetries;
                         actorPtr->DoReset3D(true);
                         applyingSync_.store(false, std::memory_order_release);
@@ -771,29 +772,16 @@ namespace MORWHA::Engine {
                         }
                     }
 
-                    if (!item.quietFollowupPass) {
-                        const double syncMs =
-                            std::chrono::duration<double, std::milli>(
-                                std::chrono::steady_clock::now() - tSyncStart)
-                                .count();
-                        MORWHA_LOG_INFO(
-                            "Mortal3dSyncService: Synced 3D hair & skin shaders for actor {:08X} (base {:08X}, key '{}', elapsed={:.1f}ms)",
-                            actorPtr->GetFormID(),
-                            npc->GetFormID(),
-                            entryOpt->slotKey,
-                            syncMs);
-                    }
-                    // When armor/clothing is equipped or unequipped, BipedAnim finishes attaching
-                    // the newly exposed naked body/hand/foot geometries asynchronously across the
-                    // next few unpaused frames. Do not consume follow-up passes while paused (e.g.
-                    // when `unequipall` is typed in the open console before BipedAnim ticks).
-                    if (item.followupPassesRemaining > 0u) {
-                        if (!gamePaused) {
-                            --item.followupPassesRemaining;
-                        }
-                        item.quietFollowupPass = true;
-                        requeue.push_back(item);
-                    }
+                    const double syncMs =
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - tSyncStart)
+                            .count();
+                    MORWHA_LOG_INFO(
+                        "Mortal3dSyncService: Synced 3D hair & skin shaders for actor {:08X} (base {:08X}, key '{}', elapsed={:.1f}ms)",
+                        actorPtr->GetFormID(),
+                        npc->GetFormID(),
+                        entryOpt->slotKey,
+                        syncMs);
                 } else {
                     if (!gamePaused) {
                         if (item.retriesRemaining > 0) {
@@ -853,7 +841,7 @@ namespace MORWHA::Engine {
             return RE::BSEventNotifyControl::kContinue;
         }
         if (auto* actor = event->actor->As<RE::Actor>()) {
-            QueueActor3dSync(actor, /*followupArmorPasses=*/true);
+            QueueActor3dSync(actor);
         }
         return RE::BSEventNotifyControl::kContinue;
     }

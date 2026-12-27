@@ -6,6 +6,7 @@
 #include "morwha/engine/ChimeraEngineSupport.h"
 #include "morwha/engine/DpfClient.h"
 #include "morwha/engine/EngineLogging.h"
+#include "morwha/engine/FormRefResolver.h"
 #include "morwha/engine/HeadPartPoolIndexer.h"
 #include "morwha/engine/HybridSkinService.h"
 #include "morwha/engine/Mortal3dSyncService.h"
@@ -27,6 +28,7 @@
 #include <RE/B/BSGeometry.h>
 #include <RE/B/BSLightingShaderMaterialBase.h>
 #include <RE/B/BSLightingShaderProperty.h>
+#include <RE/B/BSModelDB.h>
 #include <RE/B/BSTriShape.h>
 #include <RE/B/BSVisit.h>
 #include <RE/B/BGSVoiceType.h>
@@ -662,9 +664,15 @@ namespace MORWHA::Engine {
             RE::TESRace* race = npc ? npc->race : nullptr;
             const bool isChildRace = race != nullptr && IsEffectiveChildRace(race);
 
-            const auto* baseFile = npc ? npc->GetFile(0) : nullptr;
-            const std::string baseSourcePlugin =
-                baseFile ? SafeCString(baseFile->GetFilename().data()) : std::string{};
+            std::string baseSourcePlugin{};
+            if (npc) {
+                const auto pluginRef = MakePluginFormRef(npc);
+                if (!pluginRef.plugin.empty()) {
+                    baseSourcePlugin = pluginRef.plugin;
+                } else if (const auto* baseFile = npc->GetFile(0)) {
+                    baseSourcePlugin = SafeCString(baseFile->GetFilename().data());
+                }
+            }
 
             std::string raceStem{};
             std::string raceGroupStr = "Man";
@@ -1019,21 +1027,111 @@ namespace MORWHA::Engine {
                             faceDynamicTriVerts =
                                 (std::max<std::uint32_t>)(faceDynamicTriVerts, vc);
                         }
-                        const auto& gd = geom->GetGeometryRuntimeData();
-                        if (auto* sp = gd.shaderProperty.get()) {
-                            if (auto* lsp = netimmerse_cast<RE::BSLightingShaderProperty*>(sp)) {
-                                if (const auto* mat = lsp->material) {
-                                    const auto feat = mat->GetFeature();
-                                    if ((feat == RE::BSShaderMaterial::Feature::kHairTint ||
-                                         feat == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) &&
-                                        lsp->GetRefCount() > 1u) {
+                        return RE::BSVisit::BSVisitControl::kContinue;
+                    });
+
+                // Verify that any ChimeraMeshTinter-mutated horn or ear-fur subtree cloned its
+                // BSLightingShaderProperty away from BSModelDB's cached prototype (and does not
+                // alias another tinted BSGeometry's shader property). Do not test GetRefCount()>1,
+                // because Skyrim's live shadow/batch render passes hold transient NiPointers.
+                const auto visualEntry =
+                    npc ? Mortal3dSyncService::GetSingleton().LookupEntry(npc->GetFormID())
+                        : std::nullopt;
+                if (visualEntry && npc && npc->headParts && npc->numHeadParts > 0) {
+                    const auto& accCat = ChimeraAccessoryCatalog::GetSingleton();
+                    std::unordered_set<const RE::BSLightingShaderProperty*> protoShaders;
+                    auto collectProtoShaders = [&](const RE::BGSHeadPart* part) {
+                        if (!part || part->model.empty()) {
+                            return;
+                        }
+                        RE::NiPointer<RE::NiNode> protoNode;
+                        RE::BSModelDB::DBTraits::ArgsType modelArgs{};
+                        if (RE::BSModelDB::Demand(part->model.c_str(), protoNode, modelArgs) !=
+                                RE::BSResource::ErrorCode::kNone ||
+                            !protoNode) {
+                            return;
+                        }
+                        RE::BSVisit::TraverseScenegraphGeometries(
+                            protoNode.get(),
+                            [&](RE::BSGeometry* g) -> RE::BSVisit::BSVisitControl {
+                                if (g) {
+                                    if (auto* sp = g->GetGeometryRuntimeData().shaderProperty.get()) {
+                                        if (auto* lsp =
+                                                netimmerse_cast<RE::BSLightingShaderProperty*>(sp)) {
+                                            protoShaders.insert(lsp);
+                                        }
+                                    }
+                                }
+                                return RE::BSVisit::BSVisitControl::kContinue;
+                            });
+                    };
+
+                    std::unordered_set<const RE::BSLightingShaderProperty*> seenTintedShaders;
+                    std::unordered_set<const RE::BSGeometry*> visitedTintedGeoms;
+                    auto countAliasedShaders = [&](RE::NiAVObject* subtree, bool hairTintOnly) {
+                        if (!subtree) {
+                            return;
+                        }
+                        RE::BSVisit::TraverseScenegraphGeometries(
+                            subtree,
+                            [&](RE::BSGeometry* geom) -> RE::BSVisit::BSVisitControl {
+                                if (!geom || !visitedTintedGeoms.insert(geom).second) {
+                                    return RE::BSVisit::BSVisitControl::kContinue;
+                                }
+                                auto* sp = geom->GetGeometryRuntimeData().shaderProperty.get();
+                                auto* lsp =
+                                    sp ? netimmerse_cast<RE::BSLightingShaderProperty*>(sp)
+                                       : nullptr;
+                                if (!lsp || !lsp->material) {
+                                    return RE::BSVisit::BSVisitControl::kContinue;
+                                }
+                                const auto feat = lsp->material->GetFeature();
+                                if (hairTintOnly &&
+                                    feat != RE::BSShaderMaterial::Feature::kHairTint) {
+                                    return RE::BSVisit::BSVisitControl::kContinue;
+                                }
+                                if (feat == RE::BSShaderMaterial::Feature::kHairTint ||
+                                    feat == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
+                                    if (protoShaders.contains(lsp) ||
+                                        !seenTintedShaders.insert(lsp).second) {
                                         ++sharedTintedShaderCount;
                                     }
                                 }
+                                return RE::BSVisit::BSVisitControl::kContinue;
+                            });
+                    };
+
+                    for (std::int8_t i = 0; i < npc->numHeadParts; ++i) {
+                        const RE::BGSHeadPart* hp = npc->headParts[i];
+                        if (!hp) {
+                            continue;
+                        }
+                        const bool checkHorn =
+                            visualEntry->hornColor.has_value() &&
+                            (accCat.IsRuntimePromotedHornPart(hp) ||
+                             accCat.IsCatalogedHornHeadPart(hp));
+                        const bool checkEar =
+                            visualEntry->earColor.has_value() &&
+                            accCat.IsCatalogedEarHeadPart(hp);
+                        if (!checkHorn && !checkEar) {
+                            continue;
+                        }
+                        collectProtoShaders(hp);
+                        for (const auto* extra : hp->extraParts) {
+                            collectProtoShaders(extra);
+                        }
+                        const bool hairOnly = checkEar && !checkHorn;
+                        if (!hp->formEditorID.empty()) {
+                            countAliasedShaders(faceNode->GetObjectByName(hp->formEditorID), hairOnly);
+                        }
+                        for (const auto* extra : hp->extraParts) {
+                            if (extra && !extra->formEditorID.empty()) {
+                                countAliasedShaders(
+                                    faceNode->GetObjectByName(extra->formEditorID), hairOnly);
                             }
                         }
-                        return RE::BSVisit::BSVisitControl::kContinue;
-                    });
+                    }
+                }
             }
 
             if (root3D) {

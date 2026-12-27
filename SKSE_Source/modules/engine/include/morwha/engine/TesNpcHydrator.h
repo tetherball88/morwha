@@ -70,6 +70,14 @@ namespace MORWHA::Engine {
         const RE::TESRace* race) noexcept;
 
     [[nodiscard]] bool HasPelvisSlotOrTngKeyword(const RE::TESObjectARMO* skin) noexcept;
+    [[nodiscard]] bool HasUnwantedHumanoidTailAddon(
+        const RE::TESObjectARMO* skin,
+        const RE::TESRace* resolvedRace) noexcept;
+    [[nodiscard]] bool IsRuntimeSanitizedMortalSkin(const RE::TESObjectARMO* skin) noexcept;
+    [[nodiscard]] RE::TESObjectARMO* GetOrCreateSanitizedMortalSkin(
+        RE::TESObjectARMO* baseSkin,
+        RE::TESRace* resolvedRace);
+    bool EnforceLiveChildPelvisSafety(RE::Actor* actor);
 
     [[nodiscard]] RE::TESRace::FaceRelatedData* ResolveRaceFaceRelatedData(
         RE::TESRace* race,

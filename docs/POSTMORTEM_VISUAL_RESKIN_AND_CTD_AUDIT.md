@@ -85,9 +85,9 @@ Even with the reskin subsystem removed, the audit uncovered **6 stability hazard
 4. **`P1-6` — Unlocked `BSFaceGenAnimationData` Write & Borrowed `BSTSmartPointer<BipedAnim>&` Reference**:
    - **Cause**: `ApplyActorEarMorphIfNeeded` wrote `anim->unk217 = true` without acquiring `BSFaceGenAnimationData::lock` (`+0x220`), and `ChimeraMeshTinter` borrowed `const auto& biped = actor->GetCurrentBiped()` without pinning `BipedAnim` / `tailNode` refcounts.
    - **Fix**: Acquired `RE::BSSpinLockGuard` on `anim->lock` around `anim->unk217 = true`, and pinned `RE::BSTSmartPointer<RE::BipedAnim>` and `RE::NiPointer<RE::NiAVObject>` by value.
-5. **`P1-8` — Mutating C ABI Entry Points Missing Main-Thread & Non-Zero FormID Fail-Closed Guards**:
-   - **Cause**: Calling `MORWHA_SpawnMortal` / `MORWHA_UpdateMortal` / `MORWHA_RerollMortal` / `MORWHA_GrowUpMortal` from a background worker thread in an external SKSE plugin would touch `IFormFactory::Create` and `PlaceObjectAtMe` off the main thread; non-zero unresolvable `raceFormId` overrides silently fell back to auto-race.
-   - **Fix**: Added strict main-thread verification (`RE::Main::GetSingleton()->threadID == ::GetCurrentThreadId()`) and fail-closed validation on non-zero `raceFormId` / donor FormIDs at the `MORWHA_PublicAPI` boundary.
+5. **`P1-8` — Mutating C ABI Entry Points Missing Non-Zero FormID & Deleted-Form Fail-Closed Guards**:
+   - **Cause**: Non-zero unresolvable `raceFormId` overrides or deleted anchor/target FormIDs could silently fall back to auto-race or dereference deleted forms.
+   - **Fix**: Added fail-closed `!IsDeleted()` and non-zero `raceFormId` / donor FormID validation at the `MORWHA_PublicAPI` boundary.
 6. **`P2-3` — Unbounded `TESNPC::GetRootFaceNPC()` Walks on Cyclic Third-Party `TPLT` Chains**:
    - **Cause**: `CommonLibVR`'s `TESNPC::GetRootFaceNPC()` uses an unguarded `while (iter->faceNPC)` loop that hangs infinitely if a broken ESP contains a cyclic template chain.
    - **Fix**: Replaced `GetRootFaceNPC()` calls across MORWHA with cycle-guarded `ResolveRootFaceNpcSafe` (`kMaxTemplateDepth = 32`, matching `IsArmaValidForRaceSafe`).

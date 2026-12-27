@@ -1655,6 +1655,10 @@ namespace MORWHA::Engine {
                 tngIgnoredKw && !customSkin->HasKeyword(tngIgnoredKw)) {
                 customSkin->AddKeyword(tngIgnoredKw);
             }
+            if (auto* tngExcludedKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Excluded");
+                tngExcludedKw && !customSkin->HasKeyword(tngExcludedKw)) {
+                customSkin->AddKeyword(tngExcludedKw);
+            }
         }
         customSkin->armorAddons.push_back(tailArma);
         customSkin->AddSlotToMask(tailArma->GetSlotMask().get());

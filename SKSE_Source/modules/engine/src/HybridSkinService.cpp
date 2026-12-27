@@ -1821,9 +1821,14 @@ namespace MORWHA::Engine {
                 if (kwSv == "TNG_CustomSkin" || kwSv == "TNG_PreSkin") {
                     continue;
                 }
-                if (isChildSkin && kwSv.starts_with("TNG_") &&
-                    kwSv != "TNG_Ignored" && kwSv != "TNG_Excluded") {
-                    continue;
+                if (isChildSkin) {
+                    const std::string kwLow = ToLowerAscii(kwSv);
+                    if ((kwLow.starts_with("tng_") &&
+                         kwLow != "tng_ignored" &&
+                         kwLow != "tng_excluded") ||
+                        kwLow.starts_with("sos_")) {
+                        continue;
+                    }
                 }
                 copiedKeywords.push_back(kw);
             }
@@ -1951,6 +1956,10 @@ namespace MORWHA::Engine {
                 tngIgnoredKw && !customSkin->HasKeyword(tngIgnoredKw)) {
                 customSkin->AddKeyword(tngIgnoredKw);
             }
+            if (auto* tngExcludedKw = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("TNG_Excluded");
+                tngExcludedKw && !customSkin->HasKeyword(tngExcludedKw)) {
+                customSkin->AddKeyword(tngExcludedKw);
+            }
         }
 
         const std::string edid = std::format("MORWHA_HybSkin_{}", hybridSkinArmorCache_.size() + 1u);
@@ -1989,9 +1998,14 @@ namespace MORWHA::Engine {
             return true;
         }
 
-        // Also recognize external runtime wrappers (e.g. TheNewGentleman's TNG_Skin_Bxx) that
-        // copied our MORWHA_HybARMA_* & tail addons and appended a Slot 52 genital addon:
-        const std::string cacheKey = IsEffectiveChildRace(resolvedRace)
+        const bool isChildTarget = IsEffectiveChildRace(resolvedRace);
+        if (isChildTarget && HasPelvisSlotOrTngKeyword(skin)) {
+            return false;
+        }
+
+        // Also recognize external runtime wrappers (e.g. TheNewGentleman's TNG_Skin_Bxx on adults)
+        // that copied our MORWHA_HybARMA_* & tail addons and appended a Slot 52 genital addon:
+        const std::string cacheKey = isChildTarget
             ? MakeChildArchetypeCacheKey(hybridSkinId, sex, resolutionMode_)
             : MakeArchetypeCacheKey(hybridSkinId, sex, resolutionMode_);
         const auto txIt = archetypeTxstCache_.find(cacheKey);
@@ -2044,7 +2058,6 @@ namespace MORWHA::Engine {
         }
 
         // Repair BOD2 biped slot mask in place if the external wrapper started with BOD2 == 0.
-        const bool isChildTarget = IsEffectiveChildRace(resolvedRace);
         const bool allowTailSlot =
             (expectedTail != nullptr) ||
             ((!isChildTarget || ChildRaceCatalog::GetSingleton().HasTailBone01(resolvedRace, sex)) &&

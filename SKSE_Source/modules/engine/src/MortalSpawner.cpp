@@ -5,6 +5,7 @@
 #include "morwha/engine/EngineLogging.h"
 #include "morwha/engine/Mortal3dSyncService.h"
 #include "morwha/engine/SkseSerializationCallbacks.h"
+#include "morwha/engine/TesNpcHydrator.h"
 #include "morwha/state/SessionEpoch.h"
 
 namespace MORWHA::Engine {
@@ -105,15 +106,17 @@ namespace MORWHA::Engine {
                         actorPtr->SwitchRace(newRace, false);
                     }
                 }
+                (void)EnforceLiveChildPelvisSafety(actorPtr.get());
                 (void)ChimeraAccessoryCatalog::GetSingleton().SyncActorChimeraSkin(actorPtr.get());
-                const void* prevRoot =
-                    actorPtr->Is3DLoaded() ? actorPtr->Get3D(false) : nullptr;
+                const void* prevFace =
+                    actorPtr->Is3DLoaded()
+                        ? static_cast<const void*>(actorPtr->GetFaceNodeSkinned())
+                        : nullptr;
                 actorPtr->DoReset3D(true);
                 Mortal3dSyncService::GetSingleton().QueueActor3dSync(
                     actorPtr.get(),
-                    /*followupArmorPasses=*/false,
                     /*reset3dOnFirstLoad=*/false,
-                    prevRoot);
+                    prevFace);
             });
         }
     }

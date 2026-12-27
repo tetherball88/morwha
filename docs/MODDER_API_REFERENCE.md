@@ -10,7 +10,7 @@ Every mortal spawned through M.O.R.W.H.A receives its own dedicated, persistent 
 
 ### Readiness & Threading Contract
 - **Initialization Gate**: All C++ and Papyrus APIs become active at `SKSE::MessagingInterface::kDataLoaded`. Always check `MORWHA_IsReady()` (C++) or `MORWHA.IsReady()` (Papyrus) before spawning, updating, or rerolling.
-- **Active Session & Main Thread**: `Spawn*`, `Update*`, `Reroll*`, and `GrowUp*` mutate engine `TESNPC` / `Actor` state and call `PlaceObjectAtMe`. Invoke them strictly on Skyrim's main thread (`RE::Main::GetSingleton()->threadID == ::GetCurrentThreadId()`, e.g. via `SKSE::GetTaskInterface()->AddTask(...)` or non-tasklet native Papyrus/event callbacks) during an active game session (loaded save or new game, not on `MainMenu`). Mutating C ABI functions fail closed if called from a background worker thread.
+- **Active Session & Main Thread**: `Spawn*`, `Update*`, `Reroll*`, and `GrowUp*` mutate engine `TESNPC` / `Actor` state and call `PlaceObjectAtMe`. Invoke them during an active game session (loaded save or new game, not on `MainMenu`). From C++ SKSE plugins, dispatch world-spawning/mutation calls on Skyrim's main thread (`SKSE::GetTaskInterface()->AddTask(...)`) or inside non-tasklet native Papyrus/event callbacks.
 - **Donor Flexibility (`Actor` or `TESNPC`)**: `MORWHA_SpawnMortal` and `MORWHA.SpawnMortalJson` accept **either** a live `RE::Actor` FormID (Tier-1 live 3D extraction) **or** a base `RE::TESNPC` FormID (static `FaceGeom` `.nif` + `TESNPC` record extraction — useful when a parent is dead, unspawned, or stored only by base FormID).
 
 ### Persistence & Commit-on-Save Staging

@@ -60,9 +60,8 @@ namespace MORWHA::Engine {
 
         bool QueueActor3dSync(
             RE::Actor* actor,
-            bool followupArmorPasses = false,
             bool reset3dOnFirstLoad = false,
-            const void* staleRoot3D = nullptr);
+            const void* staleFaceNode = nullptr);
         void CancelActor3dSync(RE::FormID actorFormId) noexcept;
 
         RE::BSEventNotifyControl ProcessEvent(
@@ -87,10 +86,9 @@ namespace MORWHA::Engine {
             RE::FormID actorFormId{ 0 };
             State::SessionEpoch epoch{ 0 };
             std::uint32_t retriesRemaining{ 100 };
-            std::uint8_t followupPassesRemaining{ 0 };
-            bool quietFollowupPass{ false };
             bool reset3dOnFirstLoad{ false };
-            const void* staleRoot3D{ nullptr };
+            const void* staleFaceNode{ nullptr };
+            std::uint8_t staleFaceWaitTicks{ 0 };
         };
 
         Mortal3dSyncService() = default;

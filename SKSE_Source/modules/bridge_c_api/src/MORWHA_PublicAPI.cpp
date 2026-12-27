@@ -7,7 +7,6 @@
 #include <RE/B/BGSPerk.h>
 #include <RE/B/BGSTextureSet.h>
 #include <RE/B/BGSVoiceType.h>
-#include <RE/M/Main.h>
 #include <RE/S/SpellItem.h>
 #include <RE/T/TESClass.h>
 #include <RE/T/TESCombatStyle.h>
@@ -15,7 +14,6 @@
 #include <RE/T/TESForm.h>
 #include <RE/T/TESNPC.h>
 #include <RE/T/TESRace.h>
-#include <Windows.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -23,19 +21,6 @@
 #include <string_view>
 
 namespace {
-
-    [[nodiscard]] bool EnsureCalledOnGameMainThread(std::string_view apiName) noexcept {
-        const auto* main = RE::Main::GetSingleton();
-        if (!main || main->threadID != ::GetCurrentThreadId()) {
-            MORWHA_LOG_ERROR(
-                "{}: Rejected off-main-thread call (callerThread={}, mainThread={}); dispatch via SKSE::TaskInterface::AddTask",
-                apiName,
-                ::GetCurrentThreadId(),
-                main ? main->threadID : 0u);
-            return false;
-        }
-        return true;
-    }
 
     template <typename StructT>
     [[nodiscard]] bool CopyValidatedStruct(
@@ -209,9 +194,6 @@ bool MORWHA_IsReady() {
 }
 
 bool MORWHA_SpawnMortal(const MORWHA_SpawnParams* params, MORWHA_SpawnResult* outResult) {
-    if (!EnsureCalledOnGameMainThread("MORWHA_SpawnMortal")) {
-        return false;
-    }
     MORWHA_SpawnParams local{};
     if (!CopyValidatedStruct(params, local) || local.anchorRefFormId == 0u) {
         return false;
@@ -302,9 +284,6 @@ bool MORWHA_SpawnMortal(const MORWHA_SpawnParams* params, MORWHA_SpawnResult* ou
 }
 
 bool MORWHA_UpdateMortal(const MORWHA_UpdateParams* params) {
-    if (!EnsureCalledOnGameMainThread("MORWHA_UpdateMortal")) {
-        return false;
-    }
     MORWHA_UpdateParams local{};
     if (!CopyValidatedStruct(params, local) || local.targetActorFormId == 0u) {
         return false;
@@ -333,9 +312,6 @@ bool MORWHA_UpdateMortal(const MORWHA_UpdateParams* params) {
 }
 
 bool MORWHA_RerollMortal(const MORWHA_RerollParams* params) {
-    if (!EnsureCalledOnGameMainThread("MORWHA_RerollMortal")) {
-        return false;
-    }
     MORWHA_RerollParams local{};
     if (!CopyValidatedStruct(params, local) || local.targetActorFormId == 0u) {
         return false;
@@ -366,9 +342,6 @@ bool MORWHA_RerollMortal(const MORWHA_RerollParams* params) {
 bool MORWHA_GrowUpMortal(
     const MORWHA_GrowUpParams* params,
     MORWHA_SpawnResult* outResult) {
-    if (!EnsureCalledOnGameMainThread("MORWHA_GrowUpMortal")) {
-        return false;
-    }
     MORWHA_GrowUpParams local{};
     if (!CopyValidatedStruct(params, local) || local.childFormId == 0u) {
         return false;

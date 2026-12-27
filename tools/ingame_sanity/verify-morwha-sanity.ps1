@@ -517,8 +517,10 @@ function Test-MortalActorStructuralInvariants {
     $hasAnyTailEquip = ([bool]$si.skinHasTailAddon -or [bool]$si.wornHasTailArmor)
     $tailBoneGateOk = (-not $hasAnyTailEquip) -or ([bool]$s3.skeletonHasTailBone01)
     $dormantHybridTailClean = $true
-    if ([bool]$si.isRuntimeHybridSkin -and $null -ne $spec -and [int]$spec.beastTailKind -eq 0) {
-        $dormantHybridTailClean = (-not [bool]$si.skinHasTailAddon)
+    if ([string]$ActorProbe.raceMacroGroup -ne 'Beast' -and
+        $null -ne $spec -and
+        [int]$spec.beastTailKind -eq 0) {
+        $dormantHybridTailClean = (-not [bool]$si.skinHasTailAddon -and -not [bool]$si.wornHasTailArmor)
     }
     Add-Check -State $State -Group $Group -Name "${key}: Effective skin & TailBone01 <-> kTail parity" `
         -Ok ([bool]$si.hasEffectiveSkin -and $tailBoneGateOk -and $dormantHybridTailClean) `
@@ -790,6 +792,14 @@ function Test-Scenario5Persistence {
     Add-Check -State $State -Group $grp -Name 'Dumps s5_pre_save, s5_post_load & s5_post_gc present' `
         -Ok ($null -ne $preDump -and $null -ne $postDump -and $null -ne $gcDump)
     if ($null -eq $preDump -or $null -eq $postDump -or $null -eq $gcDump) { return $null }
+
+    $preTs = [string]$preDump.Data.meta.timestampLocal
+    $postTs = [string]$postDump.Data.meta.timestampLocal
+    $freshPostOk = ($postTs -ge $preTs)
+    Add-Check -State $State -Group $grp -Name 's5_post_load dump belongs to current or newer s5_pre_save run' `
+        -Ok $freshPostOk `
+        -Detail "pre='$preTs', post='$postTs' (unpause Skyrim for 2s after 'mwsanity s5_post' if post dump is still pending)"
+    if (-not $freshPostOk) { return $null }
 
     Test-SetupMatrixAndExpectations -State $State -DumpData $postDump.Data -SourceTag 's5_post_load' -ExpectTags $ExpectTags
 
