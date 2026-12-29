@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.1.0
+
+### Added
+- **Add-On High-Poly Child Head Support**: Automatically detects add-on high-poly child head packs (such as *The Younglings - High Poly - RS Children*) into a dedicated high-poly child head, eye, and brow pool while continuing to share child mouths, hairstyles, and model-space hybrid skins cleanly—keeping low-poly and high-poly child assets isolated so meshes never mismatch.
+- **Custom Playable & Humanoid-Head Beast Race Support**: Added generic custom-race child fallback, vampire-twin handling, and full child-to-adult maturation support for custom playable subraces and humanoid-head beast races (such as *KZ Style* Khajiit and Argonian subraces), preserving parental skin and hair colors, proper racial Khajiit and Argonian voices, and beast tail skins when children grow up.
+- **In-Game Setup Verification Suite (`morwha_sanity` / `mwsanity`)**: Added a built-in console verification suite for testing adults, beast chimeras, child setups, partial rerolls, child maturation, and save/reload persistence across different modlists without affecting your existing characters.
+
+### Improved
+- **16-Anchor 3D Procedural Face Variety & Adult Dimorphism**: Doubled the built-in procedural face anchor library to 16 sculpted male and female face anchors with 3D recombination, added natural adult female jaw and chin contour variety (including softer heart-shaped/V-taper chins), refined male-vs-female facial proportion guardrails, and broadened independent racial nose, eye, and lip preset sampling for noticeably more varied, natural-looking generated faces.
+- **True Lip Shape & Vivid Hair Color Inheritance**: Improved two-parent lip shape heritability and cross-race lip, eye, and nose preset blending so offspring inherit parental mouth fullness and shape more accurately across mixed-race pairings (while keeping resting lips cleanly sealed), and fixed vivid/saturated parental hair colors washing out during inheritance.
+
+### Fixed
+- **Save-Load, Revert & Shared-Asset Crash Prevention**: Hardened runtime dynamic form tracking, session-revert cleanup, shared eye-alpha material handling, and face-animation synchronization to prevent crashes across save reloads, game reverts, and heavy cosmetic modlists.
+- **Child *The New Gentleman* & Non-Beast Tail Isolation**: Spawned children now automatically receive isolated body skins free of adult pelvis slots and stray non-beast tail addons—and strip any stray adult pelvis items—without altering third-party race records or shared adult skins, preventing child body and tail visual glitches.
+- **Ongoing-Save Compatibility, Voices & 3D Refresh Timing**: Fixed race conditions where newly spawned or reloaded characters could briefly lose 3D face or hair updates after a mid-session reload, improved graceful fallback when an original parent record is no longer present during spawning or child maturation, fixed young adult Khajiit and Argonian characters receiving human voices (automatically healing previously affected characters on load), fixed dark-lash eye mask and brow-placement glitches, and prevented Khajiit/Argonian cross-species child race mismatches.
+
+---
+
 ## v1.0.5
 
 ### Changed
